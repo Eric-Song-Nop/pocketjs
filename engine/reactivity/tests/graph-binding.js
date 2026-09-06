@@ -11,6 +11,8 @@ check(b.state===1 && c.state===2,'dirty/pending');
 let calls=0;
 g.upstream(c,undefined,false,1,node=>{calls++;node.state=0;});
 check(calls===1 && c.state===0,'upstream');
+b.state=1;b.updatedAt=2147483649;g.upstream(c,undefined,false,2147483650,node=>{calls++;node.state=0;});
+check(calls===2,'large execution counter');
 g.detach(b); check(!g.hasObservers(a),'detach');
 a=b=c=null;updates.length=effects.length=0;
 check(g.collect().nodes===initial.nodes,'cycle reclamation');

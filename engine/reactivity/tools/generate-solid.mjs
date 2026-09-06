@@ -41,3 +41,9 @@ if (process.argv.includes('--check')) {
   writeFileSync(output, result);
   writeFileSync(new URL('solid/LICENSE.solid', root), read('node_modules/solid-js/LICENSE'));
 }
+
+const storeSource=read('node_modules/solid-js/store/dist/store.js');
+const store="// Solid 1.9.13, Copyright (c) 2016-2025 Ryan Carniato. MIT: LICENSE.solid.\n"+storeSource.replace("from 'solid-js'", "from './index.js'");
+const storePath=new URL('solid/store.js',root);
+if(process.argv.includes('--check')) { if(readFileSync(storePath,'utf8')!==store)throw Error('Store adapter drift'); }
+else writeFileSync(storePath,store);

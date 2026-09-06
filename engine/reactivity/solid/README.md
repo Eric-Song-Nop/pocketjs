@@ -13,4 +13,4 @@ node tools/generate-solid.mjs --check
 REACTIVITY_RUNNER=/path/to/reactivity-runner node tools/compare.mjs
 ```
 
-The full public API inventory, async/store validation, host scheduling and performance measurements belong to the following stack layer. This layer does not yet claim full coverage. The earlier numeric prototype is a separate implementation and its measured speedups do not apply to this adapter by assumption.
+The [public API inventory](API.md) covers the completed stack's reactive and store exports. Async/store and host tests run through `npm run test:public`; the [public adapter report](../benchmarks/PUBLIC-RESULTS.md) records its measured performance. The earlier numeric prototype is a separate implementation and its measured speedups do not apply to this adapter by assumption.

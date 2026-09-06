@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "graph.h"
 #include "quickjs.h"
 #include "reactivity.h"
 #include <stdio.h>
@@ -270,7 +271,9 @@ int main(int argc, char **argv) {
     JS_SetPropertyStr(ctx, global, "clockMs", JS_NewCFunction(ctx, clock_ms, "clockMs", 0));
     JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, print, "print", 1));
     JS_FreeValue(ctx, global);
-    JSValue result = JS_Eval(ctx, source, (size_t)size, argv[1], JS_EVAL_TYPE_GLOBAL);
+    JSValue result = ng_install(ctx) < 0
+                         ? JS_EXCEPTION
+                         : JS_Eval(ctx, source, (size_t)size, argv[1], JS_EVAL_TYPE_GLOBAL);
     int failed = JS_IsException(result);
     if (failed) {
         JSValue error = JS_GetException(ctx), stack = JS_GetPropertyStr(ctx, error, "stack");

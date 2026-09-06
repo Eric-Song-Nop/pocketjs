@@ -1,4 +1,4 @@
-#include "graph.h"
+#include "native_graph_quickjs.h"
 #include "../../core/graph.h"
 #include <stdint.h>
 #include <stdlib.h>

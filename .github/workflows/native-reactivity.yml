@@ -1,0 +1,48 @@
+name: Native reactivity
+on:
+  pull_request:
+    paths:
+      - 'engine/reactivity/**'
+      - '.github/workflows/native-reactivity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        mode: [Release, Sanitizers]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pinned dependencies
+        working-directory: engine/reactivity
+        run: |
+          npm ci --ignore-scripts
+          curl -L --fail -o /tmp/quickjs.tar.xz https://bellard.org/quickjs/quickjs-2025-09-13-2.tar.xz
+          printf '%s\n' '996c6b5018fc955ad4d06426d0e9cb713685a00c825aa5c0418bd53f7df8b0b4  /tmp/quickjs.tar.xz' | sha256sum -c -
+          tar -xf /tmp/quickjs.tar.xz -C /tmp
+      - name: Build
+        working-directory: engine/reactivity
+        env:
+          BUILD_MODE: ${{ matrix.mode }}
+        run: |
+          if [ "$BUILD_MODE" = Sanitizers ]; then
+            cmake -S . -B build -DQUICKJS_DIR=/tmp/quickjs-2025-09-13 -DCMAKE_BUILD_TYPE=Debug '-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer'
+          else
+            cmake -S . -B build -DQUICKJS_DIR=/tmp/quickjs-2025-09-13 -DCMAKE_BUILD_TYPE=Release
+          fi
+          cmake --build build -j2
+      - name: Validate
+        working-directory: engine/reactivity
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+        run: |
+          ctest --test-dir build --output-on-failure
+          build/reactivity-runner tests/graph-binding.js
+          npm test
+          npm run test:public
+          npm run test:types

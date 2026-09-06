@@ -1,6 +1,28 @@
 {
   "private": true,
   "type": "module",
-  "scripts": { "test": "node benchmarks/run.mjs test", "bench": "node benchmarks/run.mjs bench" },
-  "devDependencies": { "esbuild": "0.25.9", "solid-js": "1.9.13" }
+  "scripts": {
+    "test": "node benchmarks/run.mjs test",
+    "bench": "node benchmarks/run.mjs bench",
+    "test:public": "node tools/generate-solid.mjs --check && node tools/compare.mjs && node tools/check-host.mjs",
+    "test:types": "tsc --noEmit --strict --target es2022 --module nodenext tests/types.ts",
+    "bench:public": "node tools/benchmark-public.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.9",
+    "solid-js": "1.9.13",
+    "typescript": "5.9.2"
+  },
+  "name": "@pocketjs/native-reactivity",
+  "version": "0.0.0-experimental",
+  "exports": {
+    ".": {
+      "types": "./solid/index.d.ts",
+      "default": "./solid/index.js"
+    },
+    "./store": {
+      "types": "./solid/store.d.ts",
+      "default": "./solid/store.js"
+    }
+  }
 }

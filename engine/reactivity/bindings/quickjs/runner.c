@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
-#include "graph.h"
+#include "native_graph_quickjs.h"
+#include "host.h"
 #include "quickjs.h"
 #include "reactivity.h"
 #include <stdio.h>
@@ -271,10 +272,13 @@ int main(int argc, char **argv) {
     JS_SetPropertyStr(ctx, global, "clockMs", JS_NewCFunction(ctx, clock_ms, "clockMs", 0));
     JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, print, "print", 1));
     JS_FreeValue(ctx, global);
-    JSValue result = ng_install(ctx) < 0
+    QhHost *scheduler = qh_install(ctx);
+    JSValue result = (!scheduler || ng_install(ctx) < 0)
                          ? JS_EXCEPTION
                          : JS_Eval(ctx, source, (size_t)size, argv[1], JS_EVAL_TYPE_GLOBAL);
     int failed = JS_IsException(result);
+    if (!failed && qh_drain(scheduler) < 0)
+        failed = 1;
     if (failed) {
         JSValue error = JS_GetException(ctx), stack = JS_GetPropertyStr(ctx, error, "stack");
         const char *s = JS_ToCString(ctx, error), *t = JS_ToCString(ctx, stack);
@@ -287,7 +291,9 @@ int main(int argc, char **argv) {
     JS_FreeValue(ctx, result);
     free(source);
     rx_graph_free(host.graph);
+    qh_clear(scheduler);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
+    qh_free(scheduler);
     return failed;
 }

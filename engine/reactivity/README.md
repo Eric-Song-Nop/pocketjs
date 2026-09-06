@@ -81,3 +81,5 @@ Memory snapshots are taken before graph construction, after warmup, after timing
 The eager memo and equality behavior follows [Solid's createMemo documentation](https://docs.solidjs.com/reference/basic-reactivity/create-memo). The initial observer behavior follows [createComputed](https://docs.solidjs.com/reference/secondary-primitives/create-computed). Those references define the selected behavior; they do not imply compatibility with the remainder of Solid's APIs.
 
 Stores, proxies, JSX, strings/objects as reactive values, custom comparators/options, effects, batching, transitions, async work, cleanup hooks and writes from computations are outside this version. The core and QuickJS API are experimental and may change.
+
+The [independent timing/build audit](benchmarks/AUDIT.md) reproduces the dependency-heavy ratios and records the correction to QuickJS compiler flags.

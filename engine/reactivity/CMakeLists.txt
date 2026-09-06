@@ -14,6 +14,8 @@ if(REACTIVITY_BUILD_RUNNER)
     ${QUICKJS_DIR}/quickjs.c ${QUICKJS_DIR}/dtoa.c ${QUICKJS_DIR}/libregexp.c
     ${QUICKJS_DIR}/libunicode.c ${QUICKJS_DIR}/cutils.c)
   target_include_directories(experiment_quickjs SYSTEM PUBLIC ${QUICKJS_DIR})
+  # QuickJS requires defined signed-overflow behavior (upstream Makefile).
+  target_compile_options(experiment_quickjs PRIVATE -fwrapv)
   target_compile_definitions(experiment_quickjs PRIVATE _GNU_SOURCE CONFIG_VERSION="2025-09-13")
   target_link_libraries(experiment_quickjs PUBLIC m pthread ${CMAKE_DL_LIBS})
   add_executable(reactivity-runner bindings/quickjs/runner.c)

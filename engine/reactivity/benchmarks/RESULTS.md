@@ -43,3 +43,5 @@ Units: bytes, before the timed sample array grows. Each cell sums QuickJS `mallo
 - No actual PocketJS UI scene, native UI property binding, browser benchmark or hardware run is included.
 
 **The results support further QuickJS experiments, not a runtime migration.** Next measurements need a real host scene, device builds, larger/deeper graphs, creation/disposal churn, and a native UI binding path. Exception recovery, allocator failure handling, stack depth and compatibility beyond the tested subset also remain open.
+
+The [independent timing/build audit](AUDIT.md) reproduces the dependency-heavy ratios and records the correction to QuickJS compiler flags.

@@ -13,4 +13,6 @@ The numeric prototype remains an experiment baseline. It is not the complete API
 
 A layer is complete only after its tests pass and its draft PR exists on the fork. Public API coverage will be recorded by exported function, with unsupported host-specific behavior named. DOM rendering and SSR hydration are separate renderer contracts, not native reactive API coverage. Stores use proxies because that is their public API; signal accessors remain functions.
 
-Fork drafts: [#1](https://github.com/Eric-Song-Nop/pocketjs/pull/1) → [#2](https://github.com/Eric-Song-Nop/pocketjs/pull/2) → [#3](https://github.com/Eric-Song-Nop/pocketjs/pull/3) → public API validation layer. Each arrow is a PR base dependency, not a merge.
+Fork drafts: [#1](https://github.com/Eric-Song-Nop/pocketjs/pull/1) → [#2](https://github.com/Eric-Song-Nop/pocketjs/pull/2) → [#3](https://github.com/Eric-Song-Nop/pocketjs/pull/3) → [#4](https://github.com/Eric-Song-Nop/pocketjs/pull/4). Each arrow is a PR base dependency, not a merge.
+
+All four layers are published as draft PRs. Release and sanitizer validation for the complete stack is defined in `.github/workflows/native-reactivity.yml`. The [public adapter report](benchmarks/PUBLIC-RESULTS.md) is the applicable performance result for the complete API surface; the prototype audit remains separate.

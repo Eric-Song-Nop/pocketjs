@@ -1,0 +1,23 @@
+const check=(v,message)=>{if(!v)throw Error(message)};
+const g=nativeGraph;
+const initial=g.collect();
+let a={state:0,pure:true}, b={state:0,pure:true}, c={state:0,pure:false};
+g.track(a,b);g.track(b,c);g.track(a,b);
+check(g.stats().edges===initial.edges+2,'duplicate tracking');
+const updates=[],effects=[];
+g.notify(a,false,updates,effects,null);
+check(updates.length===1 && effects.length===1,'queues');
+check(b.state===1 && c.state===2,'dirty/pending');
+let calls=0;
+g.upstream(c,undefined,false,1,node=>{calls++;node.state=0;});
+check(calls===1 && c.state===0,'upstream');
+g.detach(b); check(!g.hasObservers(a),'detach');
+a=b=c=null;updates.length=effects.length=0;
+check(g.collect().nodes===initial.nodes,'cycle reclamation');
+(()=>{for(let i=0;i<2000;i++){
+ const source={state:0,pure:true},observer={state:0,pure:true};
+ g.track(source,observer);
+ if(i%2)g.detach(observer);
+}})();
+check(g.collect().nodes===initial.nodes,'churn reclamation '+JSON.stringify(g.stats()));
+print('native graph lifetime and traversal: passed');

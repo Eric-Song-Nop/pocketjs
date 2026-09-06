@@ -110,6 +110,14 @@ static int integer(JSContext *ctx, JSValueConst object, const char *name) {
     JS_FreeValue(ctx, v);
     return result;
 }
+static double number(JSContext *ctx, JSValueConst object, const char *name) {
+    JSValue value = JS_GetPropertyStr(ctx, object, name);
+    double result = 0;
+    if (!JS_IsUndefined(value) && !JS_IsNull(value))
+        JS_ToFloat64(ctx, &result, value);
+    JS_FreeValue(ctx, value);
+    return result;
+}
 static int set_state(JSContext *ctx, JSValueConst owner, int transition, int state) {
     return JS_SetPropertyStr(ctx, owner, transition ? "tState" : "state", JS_NewInt32(ctx, state));
 }
@@ -142,7 +150,7 @@ static int downstream(JSContext *ctx, NgNode *node, int transition, JSValueConst
     return JS_HasException(ctx) ? -1 : 0;
 }
 static int upstream(JSContext *ctx, JSValue state, NgNode *node, JSValueConst ignore,
-                    int transition, int time, JSValueConst run_top, unsigned depth) {
+                    int transition, double time, JSValueConst run_top, unsigned depth) {
     if (depth > 1024) {
         JS_ThrowRangeError(ctx, "native dependency traversal depth exceeded");
         return -1;
@@ -156,7 +164,7 @@ static int upstream(JSContext *ctx, JSValue state, NgNode *node, JSValueConst ig
             int dirty = integer(ctx, owner, transition ? "tState" : "state");
             if (dirty == 1 &&
                 (!JS_IsObject(ignore) || JS_VALUE_GET_PTR(owner) != JS_VALUE_GET_PTR(ignore)) &&
-                (!integer(ctx, owner, "updatedAt") || integer(ctx, owner, "updatedAt") < time)) {
+                (!number(ctx, owner, "updatedAt") || number(ctx, owner, "updatedAt") < time)) {
                 Binding *b = JS_GetOpaque(state, state_class);
                 b->callbacks++;
                 JSValue result = JS_Call(ctx, run_top, JS_UNDEFINED, 1, &owner);
@@ -244,8 +252,8 @@ static JSValue operation(JSContext *ctx, JSValueConst self, int argc, JSValueCon
                 return JS_EXCEPTION;
         }
     } else if (op == 4) {
-        int32_t time;
-        if (JS_ToInt32(ctx, &time, argv[3]))
+        double time;
+        if (JS_ToFloat64(ctx, &time, argv[3]))
             return JS_EXCEPTION;
         if (upstream(ctx, data[0], node, argv[1], JS_ToBool(ctx, argv[2]), time, argv[4], 0) < 0)
             return JS_EXCEPTION;

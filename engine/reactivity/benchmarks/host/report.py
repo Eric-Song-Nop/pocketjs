@@ -2,6 +2,7 @@
 """Recompute per-case paired effects from campaign manifests; stdlib only."""
 import json,sys,random,statistics,gzip
 from pathlib import Path
+import math
 
 def med(xs):
     xs=[x for x in xs if x is not None]
@@ -30,12 +31,19 @@ def report(directory):
         a=sorted(variants['solid'],key=lambda r:r['pair']);b=sorted(variants['native'],key=lambda r:r['pair'])
         if len(a)!=m['pairs'] or len(b)!=len(a):raise ValueError('Incomplete pairs')
         metric=lambda rs,k:med([r['metrics'][k] for r in rs])
-        vals=[{'seed':r['seed'],'value':r['metrics']['cpu_us_per_op']} for r in a]
-        ratio,lo,hi=paired_ci(vals,[r['metrics']['cpu_us_per_op'] for r in b])
-        entry={'case':key,'cpu_ratio':ratio,'cpu_ci':[lo,hi],'solid_cpu_us':metric(a,'cpu_us_per_op'),'native_cpu_us':metric(b,'cpu_us_per_op')}
+        cpu_key='total_cpu_us_per_op' if a[0]['trace']==0 else 'cpu_us_per_op'
+        vals=[{'seed':r['seed'],'value':r['metrics'][cpu_key]} for r in a]
+        ratio,lo,hi=paired_ci(vals,[r['metrics'][cpu_key] for r in b])
+        entry={'case':key,'cpu_ratio':ratio,'cpu_ci':[lo,hi],'solid_cpu_us':metric(a,cpu_key),'native_cpu_us':metric(b,cpu_key)}
         lines.append(f"| {key[0]}/{key[1]} {key[2]} | {fmt(entry['solid_cpu_us'])} → {fmt(entry['native_cpu_us'])} | {fmt(ratio)} [{fmt(lo)}, {fmt(hi)}] | {fmt(metric(a,'propagation_p95_us'))} → {fmt(metric(b,'propagation_p95_us'))} | {fmt(metric(a,'ui_p95_us'))} → {fmt(metric(b,'ui_p95_us'))} |")
         result.append(entry)
+    lines+=['','| Case | Observer p95 Solid → native (µs) | Admission p95 Solid → native (µs) | Total CPU/op including UI Solid → native (µs) |','| --- | --- | --- | --- |']
+    for key,variants in groups.items():
+        a,b=variants['solid'],variants['native']
+        metric=lambda rs,k:med([r['metrics'][k] for r in rs])
+        lines.append(f"| {key[0]}/{key[1]} | {fmt(metric(a,'observer_p95_us'))} → {fmt(metric(b,'observer_p95_us'))} | {fmt(metric(a,'admission_p95_us'))} → {fmt(metric(b,'admission_p95_us'))} | {fmt(metric(a,'total_cpu_us_per_op'))} → {fmt(metric(b,'total_cpu_us_per_op'))} |")
     if m['memory']:
+        lines=lines[:5]+['','Allocation diagnostics only: timing fields are not used as comparative performance results.']
         lines+=['','| Case | Concurrent accounted peak Solid → native (KiB) | Post-disposal + GC live Solid → native (KiB) | Allocated bytes/op Solid → native |','| --- | --- | --- | --- |']
         for key,variants in groups.items():
             def mem(v,phase,field):return med([next(x for x in r['memory'] if x['phase']==phase)[field] for r in variants[v]])
@@ -47,7 +55,7 @@ def report(directory):
         counts={v:sum(r['metrics']['completed'] for r in rs) for v,rs in variants.items()}
         lines.append(f"- {key[0]}/{key[1]}: completed samples {counts}; p99 {'eligible by count (correlation still applies)' if min(counts.values())>=10000 else 'insufficient sample count; do not publish as a tail estimate'}.")
     (directory/'REPORT.md').write_text('\n'.join(lines)+'\n')
-    (directory/'effects.json').write_text(json.dumps(result,indent=2)+'\n')
+    (directory/'effects.json').write_text(json.dumps([] if m['memory'] else result,indent=2)+'\n')
 
 if __name__=='__main__':
     for d in sys.argv[1:]:report(d)

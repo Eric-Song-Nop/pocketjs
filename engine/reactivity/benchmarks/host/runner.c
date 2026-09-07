@@ -249,11 +249,23 @@ static JSValue marker(JSContext *ctx, JSValueConst self, int argc, JSValueConst 
 
     return JS_UNDEFINED;
 }
+#ifdef BENCH_NOTE
+extern int bench_note_install(JSContext *, JSValue);
+extern int bench_note_frame(int, int);
+extern int bench_note_verify(int);
+#endif
 int pocket_bench_install(JSContext *ctx)
 {
     if (native_backend && ng_install(ctx) < 0)
         return -1;
     JSValue g = JS_GetGlobalObject(ctx);
+#ifdef BENCH_NOTE
+    if (bench_note_install(ctx, g) < 0)
+    {
+        JS_FreeValue(ctx, g);
+        return -1;
+    }
+#endif
     int rc = JS_SetPropertyStr(ctx, g, "benchMark", JS_NewCFunction(ctx, marker, "benchMark", 1));
     JS_FreeValue(ctx, g);
     return rc;
@@ -392,7 +404,12 @@ int main(int argc, char **argv)
     {
         if (!app)
             check(pocket_runtime_harness_call(1, i, NULL));
+#ifdef BENCH_NOTE
+        PocketRuntimeInput warm_input = {.buttons = bench_note_frame(i, 1)};
+        check(pocket_runtime_tick(&warm_input));
+#else
         check(pocket_runtime_frame(0, 0, 0, 0));
+#endif
         pocket_runtime_render();
     }
     snapshot("warm");
@@ -460,6 +477,9 @@ int main(int argc, char **argv)
             else
             {
                 PocketRuntimeInput in = {.buttons = (mask_count ? masks[i % mask_count] : (i % 60 == 5 ? 8192 : 0))};
+#ifdef BENCH_NOTE
+                in.buttons = bench_note_frame(i, 0);
+#endif
                 check(pocket_runtime_tick(&in));
             }
             pocket_bench_stage(0);
@@ -498,6 +518,10 @@ int main(int argc, char **argv)
     uint64_t elapsed = wall() - start, used = cpu() - startcpu;
     pocket_bench_stage(0);
     snapshot("active");
+#ifdef BENCH_NOTE
+    if (!bench_note_verify(count))
+        return 1;
+#endif
     int state = 0, answer = 0;
     if (!app)
     {
@@ -527,7 +551,8 @@ int main(int argc, char **argv)
            "\"stage_cpu_ns\":[",
            count, (unsigned long long)used, (unsigned long long)elapsed, (unsigned long long)boot,
            (unsigned long long)render_cpu, checksum, state, hash, (unsigned long long)ui_writes, usage.ru_maxrss,
-           count * sizeof(Event) + ((size_t)count / 100 + 1) * sizeof(Retention), max_queue, (unsigned long long)missed, frame_count);
+           count * sizeof(Event) + ((size_t)count / 100 + 1) * sizeof(Retention), max_queue, (unsigned long long)missed,
+           frame_count);
     for (int k = 0; k < 5; k++)
         printf("%s\"%llu\"", k ? "," : "", (unsigned long long)stages[k]);
     puts("]}");

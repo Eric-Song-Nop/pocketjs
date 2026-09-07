@@ -11,6 +11,7 @@ QUICKJS_DIR=/tmp/quickjs-2025-09-13 node engine/reactivity/benchmarks/host/build
 node engine/reactivity/benchmarks/host/bundle.mjs
 node engine/reactivity/benchmarks/host/apps.mjs
 /tmp/pocket-reactivity-host/runner-memory --self-test
+BENCH_TRACE=0 node engine/reactivity/benchmarks/host/campaign.mjs /tmp/reactivity-cpu
 node engine/reactivity/benchmarks/host/campaign.mjs /tmp/reactivity-timing
 BENCH_MEMORY=1 node engine/reactivity/benchmarks/host/campaign.mjs /tmp/reactivity-memory
 ```
@@ -34,8 +35,8 @@ The standalone runner accepts bundle, pack, variant, count, size, trace mode, ex
 
 - `runner` uses stock QuickJS and graph allocators; `runner-memory` counts requested bytes in JS, graph and UI domains. Compare time within the timing build and memory within the diagnostic build. Allocation headers and their effect on collection thresholds belong to the diagnostic configuration.
 - The desktop benchmark uses a 2 MiB QuickJS stack ceiling for both variants. `BENCH_STACK_BYTES=262144` reproduces the production default. Note boot and a 128-node chain overflowed the default ceiling in preflight. The production default is unchanged.
-- App frames use the Hero tape's button masks and a fixed Note down/up scroll sequence. Note editing/service input and document replacement are not exercised. The viewport is 480×272. App UI timing starts at frame dispatch; it is not an external physical input latency.
-- The new list renders twenty bars through the PocketJS Solid universal renderer and real UI tree. It covers swapping, reversing, replacement, 1%/10% updates and viewport movement. The store variant uses `reconcile`. It is a synthetic list application, not the Vue Clear application. It does not cover every operation in the design, such as filter predicates and selection UI.
+- App frames use the Hero tape's button masks and a fixed Note down/up scroll sequence. The base Note case is read-only scrolling. `note-edit` installs a deterministic implementation of Note’s svc contract and replays document load, typing, selection, paste, undo/redo and copy. Copy output must match an independent expected string; transport, physical input and filesystem latency are excluded. The viewport is 480×272. App UI timing starts at frame dispatch; it is not an external physical input latency.
+- The new list renders twenty bars through the PocketJS Solid universal renderer and real UI tree. It covers swapping, reversing, replacement, 1%/10% updates and viewport movement. The store variant uses `reconcile`. It is a synthetic list application, not the Vue Clear application. Separate `select`, `filter` and `partial` fixtures hold the viewport fixed and measure keyed selection, filtering and one visible signal update.
 - Graph callbacks and list data have an independent final-value model. Verification compares final computation state, native property write counts and all-frame framebuffer hashes. Assertions and hashes run in the verification pass; the timed pass retains a final oracle check outside the measurement window.
 - Native UI hooks count property, property-batch and text operations at their C return boundary. A batch counts as one host call. Graph memo/observer markers wrap existing workload consumers. Graph settlement is synchronous dispatcher return; no asynchronous cause propagation is claimed. App settlement is frame-call return, including jobs and ticks.
 - Raw outcome codes are 0 completed, 1 unchanged, 2 filtered. Other outcomes fail the process and retain failure artifacts. These fixtures do not generate merged or cancelled input. Missing completion is a campaign failure. Latency samples for filtered/unchanged operations do not enter completed-transaction percentiles.

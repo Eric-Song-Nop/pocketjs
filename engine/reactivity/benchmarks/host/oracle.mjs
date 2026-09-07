@@ -1,6 +1,9 @@
 // Independent model: no Solid imports and no renderer/dependency graph.
 export function expectedAnswer(name,size,count,seed) {
  const last=99+count;
+ if(name==='select')return last%20+1;
+ if(name==='filter')return last%2===1?380:190;
+ if(name==='partial'){let sum=0;for(let id=0;id<size;id++)sum+=id<20?(last-(last-id)%20+seed)%100:id%100;return sum;}
  if(name==='chain')return last+seed+size;
  if(name==='diamond')return 3*(last+seed)+1;
  if(['equality','unchanged','untracked','inactive'].includes(name))return size-1;

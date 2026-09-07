@@ -17,7 +17,7 @@ const flags=['-std=c11','-O2','-g','-Wall','-Wextra',...inc];
 for(const memory of [1,0]) {
  for(const [src,name] of [['engine/reactivity/core/graph.c','graph'],['engine/reactivity/bindings/quickjs/graph.c','binding']])
   run('cc',[...flags,...(memory?['-include','engine/reactivity/benchmarks/host/alloc.h','-Dmalloc=graph_malloc','-Dcalloc=graph_calloc','-Drealloc=graph_realloc','-Dfree=graph_free']:[]),'-c',src,'-o',out+'/'+name+memory+'.o']);
- run('cc',[...flags,'-DBENCH_MEMORY='+memory,'-DPOCKET_RUNTIME_HARNESS','-DPOCKET_RUNTIME_STAGE_HOOKS','-DPOCKET_RUNTIME_BENCH_INSTALL','-DPOCKETJS_TARGET_ID="benchmark-linux"','-DPOCKETJS_HOST_ABI=1','engine/reactivity/benchmarks/host/runner.c','engine/quickjs-c/pocket_runtime.c',out+'/graph'+memory+'.o',out+'/binding'+memory+'.o',out+'/qjs/libexperiment_quickjs.a',ui+'/release/libpocketjs_symbian_core.a','-lm','-lpthread','-ldl','-o',out+(memory?'/runner-memory':'/runner')]);
+ for(const note of [false,true])run('cc',[...flags,...(note?['-DBENCH_NOTE']:[]),'-DBENCH_MEMORY='+memory,'-DPOCKET_RUNTIME_HARNESS','-DPOCKET_RUNTIME_STAGE_HOOKS','-DPOCKET_RUNTIME_BENCH_INSTALL','-DPOCKETJS_TARGET_ID="benchmark-linux"','-DPOCKETJS_HOST_ABI=1','engine/reactivity/benchmarks/host/runner.c','engine/quickjs-c/pocket_runtime.c',...(note?['engine/reactivity/benchmarks/host/note-service.c']:[]),out+'/graph'+memory+'.o',out+'/binding'+memory+'.o',out+'/qjs/libexperiment_quickjs.a',ui+'/release/libpocketjs_symbian_core.a','-lm','-lpthread','-ldl','-o',out+(note?'/runner-note':'/runner')+(memory?'-memory':'')]);
 }
 writeFileSync(out+'/build-commands.json',JSON.stringify(commands,null,2));
 writeFileSync(out+'/empty.pak','');

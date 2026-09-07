@@ -81,3 +81,5 @@ jobs:
           BENCH_MEMORY=1 node engine/reactivity/benchmarks/host/campaign.mjs /tmp/host-memory-smoke
           node engine/reactivity/benchmarks/host/async.mjs /tmp/host-async-smoke
           BENCH_CASES=list BENCH_SIZE=100 BENCH_MODE=paced BENCH_RATE=120 BENCH_BURST=8 node engine/reactivity/benchmarks/host/campaign.mjs /tmp/host-paced-smoke
+          python3 engine/reactivity/benchmarks/host/verify-results.py /tmp/host-smoke /tmp/host-memory-smoke /tmp/host-paced-smoke
+          python3 engine/reactivity/benchmarks/host/report.py /tmp/host-smoke /tmp/host-memory-smoke

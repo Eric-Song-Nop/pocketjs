@@ -4,7 +4,7 @@
 
 The earlier number/boolean implementation remains a [separate prototype](PROTOTYPE.md). Its 21–28× audited microbenchmark speedups do not describe the public adapter. **The public adapter measured 1.57–1.69× on dependency-heavy workloads**, with near parity for expensive JS computation. See the [public adapter report and raw data](benchmarks/PUBLIC-RESULTS.md).
 
-The [benchmark design](benchmarks/DESIGN.md) specifies the next comparison in the production QuickJS UI host: compute cost, total memory, causal update latency, deterministic replay and open-loop input. The [Linux host benchmark](benchmarks/host/README.md) implements synchronous graph/list workloads and Hero/Note frame replay with CPU, response and allocation measurements. Its capability notes identify the design stages that remain unsupported.
+The [Linux host campaign](benchmarks/campaigns/2026-09-07-linux/README.md) records 21 CPU/memory configurations, paced response, Note editing replay and ten-minute retention. The full host fan-out result is about 1.7× faster; list/store/app cases show smaller benefits or regressions. The [benchmark implementation](benchmarks/host/README.md) and [design](benchmarks/DESIGN.md) separate measured capabilities from remaining device, display and async provenance work.
 
 ## Build and validate
 
@@ -51,7 +51,7 @@ ASAN_OPTIONS=detect_leaks=1 REACTIVITY_RUNNER="$PWD/build-asan/reactivity-runner
 
 CMake builds `reactivity` and `reactivity-quickjs` static libraries. An embedding host links the QuickJS binding against the same QuickJS runtime as its context, calls `ng_install(ctx)`, and loads a bundle using `solid/index.js`. It must provide the host job/timer facilities needed by asynchronous APIs. The embedding CTest exercises multiple contexts, multiple runtimes and collection without the test runner host.
 
-The private package exports `@pocketjs/native-reactivity` and `@pocketjs/native-reactivity/store` for explicit imports. A PocketJS bundler can alias `solid-js` and `solid-js/store` to these adapter files; application code continues to import Solid primitives from `solid-js`, while PocketJS runtime/host APIs remain under `@pocketjs/framework/*`. This stack does not change the main PocketJS runtime or app bundler.
+The private package exports `@pocketjs/native-reactivity` and `@pocketjs/native-reactivity/store` for explicit imports. A PocketJS bundler can alias `solid-js` and `solid-js/store` to these adapter files; application code continues to import Solid primitives from `solid-js`, while PocketJS runtime/host APIs remain under `@pocketjs/framework/*`. The benchmark adds opt-in host hooks and the `POCKET_BENCH_REACTIVITY` compiler switch. Default production runtime and bundler behavior remain unchanged.
 
 ## API and compatibility
 

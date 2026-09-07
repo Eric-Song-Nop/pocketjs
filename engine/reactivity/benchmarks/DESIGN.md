@@ -1,6 +1,6 @@
 # Reactive cost, memory and response benchmark
 
-Status: **design for a new benchmark, not implemented measurements**. The existing [public adapter results](PUBLIC-RESULTS.md) remain microbenchmark results. This specification defines the next implementation and publication gates. No migration decision follows from this document.
+Status: **Linux host implementation and measurements are available** in the [2026-09-07 campaign](campaigns/2026-09-07-linux/README.md). This specification also defines device, display, cancellation, coalescing and async provenance work beyond that campaign. The [public adapter results](PUBLIC-RESULTS.md) remain separate microbenchmarks.
 
 ## Questions and comparison
 

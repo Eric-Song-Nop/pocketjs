@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'engine/reactivity/**'
+      - 'engine/quickjs-c/**'
+      - 'framework/compiler/jsx-plugin.ts'
+      - 'tools/build.ts'
       - '.github/workflows/native-reactivity.yml'
   workflow_dispatch:
 permissions:
@@ -46,3 +49,35 @@ jobs:
           npm test
           npm run test:public
           npm run test:types
+  host-benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
+      - name: Dependencies
+        run: |
+          bun install --frozen-lockfile
+          npm ci --ignore-scripts --prefix engine/reactivity
+          curl -L --fail -o /tmp/quickjs.tar.xz https://bellard.org/quickjs/quickjs-2025-09-13-2.tar.xz
+          printf '%s\n' '996c6b5018fc955ad4d06426d0e9cb713685a00c825aa5c0418bd53f7df8b0b4  /tmp/quickjs.tar.xz' | sha256sum -c -
+          tar -xf /tmp/quickjs.tar.xz -C /tmp
+      - name: Build real host and fixtures
+        run: |
+          node engine/reactivity/benchmarks/host/build.mjs
+          node engine/reactivity/benchmarks/host/bundle.mjs
+          node engine/reactivity/benchmarks/host/apps.mjs
+      - name: Verify timing and memory protocols
+        env:
+          BENCH_PAIRS: 1
+          BENCH_COUNT: 20
+        run: |
+          /tmp/pocket-reactivity-host/runner-memory --self-test
+          node engine/reactivity/benchmarks/host/campaign.mjs /tmp/host-smoke
+          BENCH_MEMORY=1 node engine/reactivity/benchmarks/host/campaign.mjs /tmp/host-memory-smoke
+          node engine/reactivity/benchmarks/host/async.mjs /tmp/host-async-smoke
+          BENCH_CASES=list BENCH_SIZE=100 BENCH_MODE=paced BENCH_RATE=120 BENCH_BURST=8 node engine/reactivity/benchmarks/host/campaign.mjs /tmp/host-paced-smoke

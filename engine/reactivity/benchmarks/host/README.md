@@ -28,7 +28,7 @@ BENCH_MEMORY=1 BENCH_CASES=churn BENCH_COUNT=1000 \
 BENCH_TRACE=0 node engine/reactivity/benchmarks/host/campaign.mjs /tmp/reactivity-calibration
 ```
 
-The standalone runner accepts bundle, pack, variant, count, size, trace mode, execution mode, seed and offered operations/second. Trace modes are 0 (stage/per-operation CPU counters disabled), 1 (timing) and 2 (verification with hashing). Mode `app` executes real application frames; `replay` and `isolated` dispatch a synchronous transaction followed by a frame/tick/render; `paced` dispatches arrived transactions once per 60 Hz frame. Paced queues preserve every offered event up to the preallocated count. There is no event coalescing in these fixtures.
+The standalone runner accepts bundle, pack, variant, count, size, trace mode, execution mode, seed and offered operations/second. Trace modes are 0 (JS workload markers removed; whole-window CPU only), 1 (timing) and 2 (verification with hashing). Mode `app` executes real application frames; `replay` and `isolated` dispatch a synchronous transaction followed by a frame/tick/render; `paced` dispatches arrived transactions once per 60 Hz frame. Paced queues preserve every offered event up to the preallocated count. There is no event coalescing in these fixtures.
 
 ## Interpretation and boundaries
 
@@ -44,3 +44,17 @@ The standalone runner accepts bundle, pack, variant, count, size, trace mode, ex
 - Disposal is available for graph/list fixtures. App disposal is marked unavailable. Forced collection follows the timed window. UI shutdown retains framebuffer vector capacity; the diagnostic reports it. JS and graph allocations must reach zero after runtime shutdown.
 
 The complete [design](../DESIGN.md) remains the target for async provenance, cancellation, production coalescing, editing-capable hosts, device campaigns and presentation evidence. Unsupported capabilities are explicit in each manifest. This implementation does not establish those results by inference.
+
+## Load and retention diagnostics
+
+`BENCH_SIZE` selects a size within the case matrix. `BENCH_BURST` groups 1–1,024 arrivals at the same planned time while preserving the declared mean arrival rate. Seeds shift the input phase against the fixed frame clock. Every admitted operation still executes; this measures backlog without a coalescing policy. Memory builds record live domain bytes every 100 operations in preallocated retention records, then serialize them after timing.
+
+`node engine/reactivity/benchmarks/host/capacity.mjs /tmp/reactivity-capacity` searches fan-out under a declared p95 CPU budget (default 1,000 µs) and accounted memory ceiling (default 16 MiB). It records the search and 20 confirmation runs per candidate/next point. A candidate that fails confirmation is reported as unconfirmed; the diagnostic does not claim an exact maximum from a noisy boundary. These are example desktop budgets, not device adoption criteria.
+
+`node engine/reactivity/benchmarks/host/async.mjs /tmp/reactivity-async` measures resource completion/error/stale-response rejection, deferred updates and transitions in the standalone QuickJS test host. It records existing-observer completion time, asserts expected values and compares observation counts. No network or production UI host support is implied.
+
+`node engine/reactivity/benchmarks/host/soak.mjs /tmp/reactivity-soak` runs 6,000 root replacements over ten minutes per variant. It launches two processes for retention diagnostics; their CPU and latency fields are not comparative performance results.
+
+The initial timing campaign at commit `97f8608` records list UI completion at the end of the JS property wrapper; that includes mirror bookkeeping after the native call. Subsequent load campaigns keep the native setter-return timestamp and do not overwrite it with the JS marker. CPU work and final state are unchanged by this boundary clarification. Memo/observer markers identify completion of the callback body; transaction settlement includes the callback return and the rest of synchronous propagation.
+
+The initial calibration found about 9% incremental timing overhead in the untracked-read control and noise above the 3% target in other short comparisons. CPU publication therefore uses `BENCH_TRACE=0`: marker calls are removed from graph/list fixture source and stage/per-operation clock reads are disabled. The measured CPU window still includes the real frame/tick/render and driver work. Detailed `BENCH_TRACE=1` runs provide component/response diagnostics; differences of a few percent in those diagnostics do not establish an adoption decision.

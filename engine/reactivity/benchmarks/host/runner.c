@@ -203,7 +203,7 @@ JSRuntime *pocket_bench_runtime(void)
 typedef struct
 {
     uint64_t planned, ingress, dispatch, begin, end, memo, observer, ui, release, settled, cpu;
-    int result;
+    int result, answer;
 } Event;
 static Event *events, *current;
 static int trace, native_backend;
@@ -235,7 +235,8 @@ static JSValue marker(JSContext *ctx, JSValueConst self, int argc, JSValueConst 
             current->observer = t;
             break;
         case 3:
-            current->ui = t;
+            /* The native UI hook owns this timestamp; a JS mirror wrapper
+             * must not overwrite the native setter completion boundary. */
             break;
         case 4:
             current->release = t;
@@ -294,12 +295,13 @@ static void sleep_until(uint64_t t)
 static atomic_int available;
 static int count;
 static uint64_t origin, spacing;
+static unsigned burst = 1;
 static void *producer(void *unused)
 {
     (void)unused;
     for (int i = 0; i < count; i++)
     {
-        events[i].planned = origin + (uint64_t)i * spacing;
+        events[i].planned = origin + (uint64_t)(i / burst) * burst * spacing;
         sleep_until(events[i].planned);
         events[i].ingress = wall();
         atomic_store_explicit(&available, i + 1, memory_order_release);
@@ -356,6 +358,21 @@ int main(int argc, char **argv)
     timing = trace != 0;
     if (strcmp(mode, "replay") && strcmp(mode, "isolated") && !paced && !app)
         return 2;
+    typedef struct
+    {
+        int operation;
+        size_t live[3], total;
+    } Retention;
+    Retention *retention = calloc((size_t)count / 100 + 1, sizeof(*retention));
+    size_t retention_count = 0;
+    const char *burst_env = getenv("BENCH_BURST");
+    if (burst_env)
+    {
+        long b = strtol(burst_env, NULL, 10);
+        if (b < 1 || b > 1024)
+            return 2;
+        burst = (unsigned)b;
+    }
     events = calloc(count, sizeof(*events));
     if (!events)
         return 1;
@@ -406,7 +423,7 @@ int main(int argc, char **argv)
     uint32_t hash = 2166136261u;
     int checksum = 0;
     pthread_t thread;
-    origin = start + 10000000;
+    origin = start + 10000000 + (uint64_t)(seed % 5) * 3333333;
     spacing = rate > 0 ? (uint64_t)(1e9 / rate) : 0;
     if (paced)
     {
@@ -415,7 +432,7 @@ int main(int argc, char **argv)
         pthread_create(&thread, NULL, producer, NULL);
     }
     int max_queue = 0;
-    uint64_t frame_deadline = origin, missed = 0;
+    uint64_t frame_deadline = start + 10000000, missed = 0;
     int frame_count = 0;
     for (int i = 0; i < count;)
     {
@@ -433,8 +450,8 @@ int main(int argc, char **argv)
         {
             current = &events[i];
             if (!paced)
-                current->planned = current->ingress = wall();
-            current->dispatch = wall();
+                current->planned = current->ingress = timing ? wall() : 0;
+            current->dispatch = timing ? wall() : 0;
             current->begin = current->dispatch;
             uint64_t c = timing ? cpu() : 0;
             pocket_bench_stage(2);
@@ -446,18 +463,28 @@ int main(int argc, char **argv)
                 check(pocket_runtime_tick(&in));
             }
             pocket_bench_stage(0);
-            current->settled = wall();
+            current->settled = timing ? wall() : 0;
             if (!current->end)
                 current->end = current->settled;
             current->cpu = timing ? cpu() - c : 0;
             checksum = (checksum * 31u + (unsigned)current->result) & INT_MAX;
+            if (trace == 2 && !app)
+                check(pocket_runtime_harness_call(5, 0, &current->answer));
             current = NULL;
+            if (BENCH_MEMORY && i % 100 == 99)
+            {
+                Retention *r = &retention[retention_count++];
+                r->operation = i;
+                r->total = total;
+                for (int d = 0; d < 3; d++)
+                    r->live[d] = domains[d].live;
+            }
         }
         if (!app)
             check(pocket_runtime_frame(0, 0, 0, 0));
-        uint64_t c = cpu();
+        uint64_t c = timing ? cpu() : 0;
         const uint8_t *pixels = pocket_runtime_render();
-        render_cpu += cpu() - c;
+        render_cpu += timing ? cpu() - c : 0;
         frame_count++;
         if (trace == 2 && pixels)
             for (size_t b = 0; b < pocket_runtime_length(); b++)
@@ -485,13 +512,22 @@ int main(int argc, char **argv)
     snapshot("collected");
     struct rusage usage;
     getrusage(RUSAGE_SELF, &usage);
+    struct timespec wall_resolution, cpu_resolution;
+    clock_getres(CLOCK_MONOTONIC, &wall_resolution);
+    clock_getres(CLOCK_THREAD_CPUTIME_ID, &cpu_resolution);
+    uint64_t clock_start = wall();
+    for (int j = 0; j < 10000; j++)
+        wall();
+    printf("{\"record_kind\":\"clock\",\"monotonic_resolution_ns\":%ld,\"thread_cpu_resolution_ns\":%ld,\"monotonic_"
+           "read_average_ns\":%.2f}\n",
+           wall_resolution.tv_nsec, cpu_resolution.tv_nsec, (double)(wall() - clock_start) / 10000);
     printf("{\"record_kind\":\"summary\",\"count\":%d,\"cpu_ns\":\"%llu\",\"wall_ns\":\"%llu\",\"boot_cpu_ns\":\"%"
            "llu\",\"render_cpu_ns\":\"%llu\",\"checksum\":%d,\"state\":%d,\"framebuffer_hash\":%u,\"ui_writes\":%llu,"
            "\"rss_high_water_kib\":%ld,\"trace_bytes\":%zu,\"max_queue\":%d,\"missed_deadlines\":%llu,\"frames\":%d,"
            "\"stage_cpu_ns\":[",
            count, (unsigned long long)used, (unsigned long long)elapsed, (unsigned long long)boot,
            (unsigned long long)render_cpu, checksum, state, hash, (unsigned long long)ui_writes, usage.ru_maxrss,
-           count * sizeof(Event), max_queue, (unsigned long long)missed, frame_count);
+           count * sizeof(Event) + ((size_t)count / 100 + 1) * sizeof(Retention), max_queue, (unsigned long long)missed, frame_count);
     for (int k = 0; k < 5; k++)
         printf("%s\"%llu\"", k ? "," : "", (unsigned long long)stages[k]);
     puts("]}");
@@ -501,12 +537,17 @@ int main(int argc, char **argv)
         printf("{\"record_kind\":\"transaction\",\"operation_id\":%d,\"planned\":\"%llu\",\"ingress\":\"%llu\","
                "\"dispatch\":\"%llu\",\"write_begin\":\"%llu\",\"write_end\":\"%llu\",\"memo_done\":\"%llu\","
                "\"observer_done\":\"%llu\",\"ui_write_done\":\"%llu\",\"batch_release\":\"%llu\",\"settled\":\"%llu\","
-               "\"cpu_ns\":\"%llu\",\"result\":%d}\n",
+               "\"cpu_ns\":\"%llu\",\"result\":%d,\"answer\":%d}\n",
                i, (unsigned long long)e->planned, (unsigned long long)e->ingress, (unsigned long long)e->dispatch,
                (unsigned long long)e->begin, (unsigned long long)e->end, (unsigned long long)e->memo,
                (unsigned long long)e->observer, (unsigned long long)e->ui, (unsigned long long)e->release,
-               (unsigned long long)e->settled, (unsigned long long)e->cpu, e->result);
+               (unsigned long long)e->settled, (unsigned long long)e->cpu, e->result, e->answer);
     }
+    for (size_t r = 0; r < retention_count; r++)
+        printf("{\"record_kind\":\"retention\",\"operation\":%d,\"total_live\":%zu,\"domains_live\":[%zu,%zu,%zu]}\n",
+               retention[r].operation, retention[r].total, retention[r].live[0], retention[r].live[1],
+               retention[r].live[2]);
+    free(retention);
     pocket_runtime_shutdown();
     snapshot("shutdown");
     free(events);

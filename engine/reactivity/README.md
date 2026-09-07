@@ -4,6 +4,8 @@
 
 The earlier number/boolean implementation remains a [separate prototype](PROTOTYPE.md). Its 21–28× audited microbenchmark speedups do not describe the public adapter. **The public adapter measured 1.57–1.69× on dependency-heavy workloads**, with near parity for expensive JS computation. See the [public adapter report and raw data](benchmarks/PUBLIC-RESULTS.md).
 
+The [benchmark design](benchmarks/DESIGN.md) specifies the next comparison in the production QuickJS UI host: compute cost, total memory, causal update latency, deterministic replay and open-loop input. It is a design; its host instrumentation and application campaigns are not implemented by this stack.
+
 ## Build and validate
 
 Requirements: C11 compiler, CMake, Node.js/npm, and the pinned QuickJS release. Linux x86_64 is validated; no device or browser performance is claimed.

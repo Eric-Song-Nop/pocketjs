@@ -1,7 +1,7 @@
 import {createRoot,createSignal,createMemo,createComputed,batch,For} from 'solid-js';
 import {createStore,reconcile} from 'solid-js/store';
-import {installHost,detectHost} from '../../../../framework/src/host.ts';
-import {render,createElement,insert,rootMirror,setProp,runSweep} from '../../../../framework/src/renderer-solid.ts';
+import {installHost,detectHost} from '@pocketjs/framework/host';
+import {render,createElement,insert,rootMirror,setProp,runSweep} from '@pocketjs/framework/solid/renderer';
 
 // Synchronous transactions have one explicit cause. No synthetic observer is
 // added by measurement: these consumers are the workload's required sinks.

@@ -1,0 +1,24 @@
+{
+  "platform": "Linux-7.2.2-arch1-1-x86_64-with-glibc2.44",
+  "governor": "powersave",
+  "affinity": "No taskset pinning; see campaign manifests for available parallelism",
+  "timing_campaigns": "Sequential. No intentional concurrent benchmark processes. Uncontrolled desktop background activity remains.",
+  "memory_campaigns": "Full memory diagnostics and two soak processes ran concurrently; their CPU/latency are not compared.",
+  "cc": "cc (GCC) 16.2.1 20260810\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+  "cmake": "cmake version 4.4.3\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+  "node": "v26.8.1",
+  "bun": "1.4.0",
+  "python": "Python 3.14.7",
+  "rust": "rustc 1.98.0-nightly (4c9d2bfe4 2026-07-01)",
+  "kernel": "Linux eric-20q1saqr00 7.2.2-arch1-1 #1 SMP PREEMPT_DYNAMIC Fri, 28 Aug 2026 16:09:39 +0000 x86_64 GNU/Linux",
+  "binaries": {
+    "runner-note": "f37717de33add2bfc87b766f250b5e40791f6f96356597afd0cdd07ea102f91e",
+    "runner": "b49df031706f338e23d50379bfeb254962182c7b33c81cf8494766c88426ebb3",
+    "runner-note-memory": "18a46f8578b2ee0a4196e7a796c3596bc9ab1fc6f1f0b98efd9fa485e58338f0",
+    "runner-memory": "6f7b1475b2ebc0fce95ada35c62fc5080f561dd806c376211d80d1746a0db748",
+    "runner-memory-v2": "a442aa1bb8258f7622e500b24742a67de6078ba867bc15eba25531ca6e6b8f57",
+    "runner-v2": "e17a9761f300755b2e9259ce5ac6f09075b0d9850b3ca1a64c86d4490b113d33",
+    "runner-memory-v1": "4640671497cfdde88b4c21bbbdc40e91a5faaa2b60d90f200878e356ff4bbe05",
+    "runner-v1": "8bd7e24ebce3cd6e345430a3483ddb63df977049ee8af5327a9d0156d4e453cd"
+  }
+}

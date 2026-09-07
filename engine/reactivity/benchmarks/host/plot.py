@@ -22,7 +22,7 @@ y=range(len(labels))
 axes[0].errorbar(ratios,y,xerr=[lo,hi],fmt='o',color='#087f8c',capsize=3)
 axes[1].scatter(mem,y,color='#38598b')
 for ax in axes:
- ax.set_xlim(min(min(ratios),min(mem),.9)-.05,max(max(ratios),max(mem),1.1)+.05)
+ ax.set_xlim(min(min(x['cpu_ci'][0] for x in effects),min(mem),.9)-.05,max(max(x['cpu_ci'][1] for x in effects),max(mem),1.1)+.05)
  ax.axvline(1,color='#777777',linestyle='--',linewidth=1)
  ax.grid(axis='x',alpha=.2);ax.set_xlabel('Native / Solid (lower is better)')
 axes[0].set_yticks(list(y),labels);axes[0].invert_yaxis()

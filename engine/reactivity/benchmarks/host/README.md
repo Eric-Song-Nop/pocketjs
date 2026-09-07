@@ -2,6 +2,8 @@
 
 The harness links the production `engine/quickjs-c/pocket_runtime.c`, pinned QuickJS, the public reactive adapter and the real Rust software UI library. It runs on Linux. It measures CPU work, synchronous transaction response and allocation domains. It does not measure display presentation.
 
+Recorded results: [2026-09-07 Linux campaign](../campaigns/2026-09-07-linux/README.md), with raw archives and reproducible reports.
+
 ## Run
 
 From the repository root, install dependencies with `bun install --frozen-lockfile` and `npm ci --ignore-scripts --prefix engine/reactivity`. Supply the QuickJS source directory from the library README. The Rust toolchain is pinned by `engine/ui-cabi/rust-toolchain.toml`.
@@ -59,3 +61,7 @@ The complete [design](../DESIGN.md) remains the target for async provenance, can
 The initial timing campaign at commit `97f8608` records list UI completion at the end of the JS property wrapper; that includes mirror bookkeeping after the native call. Subsequent load campaigns keep the native setter-return timestamp and do not overwrite it with the JS marker. CPU work and final state are unchanged by this boundary clarification. Memo/observer markers identify completion of the callback body; transaction settlement includes the callback return and the rest of synchronous propagation.
 
 The initial calibration found about 9% incremental timing overhead in the untracked-read control and noise above the 3% target in other short comparisons. CPU publication therefore uses `BENCH_TRACE=0`: marker calls are removed from graph/list fixture source and stage/per-operation clock reads are disabled. The measured CPU window still includes the real frame/tick/render and driver work. Detailed `BENCH_TRACE=1` runs provide component/response diagnostics; differences of a few percent in those diagnostics do not establish an adoption decision.
+
+After extracting the published archives, `python3 engine/reactivity/benchmarks/host/verify-results.py <campaign-directory> ...` audits raw records, causal timestamp order, paired outcomes and instrumented runtime shutdown. `report.py` regenerates per-campaign tables; `supplement.py <extracted-root>` regenerates the supplemental report. `plot.py <cpu-directory> <memory-directory> <output-stem>` creates SVG and PNG figures using matplotlib.
+
+`retention-plot.py <soak-directory> <output-stem>` generates the retention figure and domain-byte CSV from the sampled raw curve. Lines connect samples and do not establish peaks between samples.

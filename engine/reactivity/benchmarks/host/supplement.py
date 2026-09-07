@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Summarize supplementary latency/retention experiments from their raw data."""
-import json,gzip,statistics,sys
+import json,gzip,statistics,sys,math
 from pathlib import Path
 root=Path(sys.argv[1]);lines=['# Supplementary measurements','']
 cal=json.loads((root/'calibration/results.json').read_text())
@@ -42,6 +42,18 @@ for d in sorted(root.glob('load-*')):
   u.append(statistics.median(us)/1000 if us else None)
  ui='—' if u[0] is None else f'{u[0]:.2f} → {u[1]:.2f}'
  lines.append(f"| {d.name.removeprefix('load-')} | {q[0]:.2f} → {q[1]:.2f} | {ui} |")
+lines+=['','| Case | Producer lateness p95 Solid → native (µs) | Frame-sampled maximum queue Solid → native |','| --- | --- | --- |']
+for d in sorted(root.glob('load-*')):
+ m=json.loads((d/'manifest.json').read_text());late=[];queue=[]
+ for variant in ['solid','native']:
+  rs=[r for r in m['runs'] if r['trace']!=2 and r['variant']==variant];vals=[]
+  for r in rs:
+   rows=[json.loads(x) for x in gzip.decompress((d/r['raw']).read_bytes()).splitlines()]
+   times=sorted((int(x['ingress'])-int(x['planned']))/1000 for x in rows if x['record_kind']=='transaction')
+   vals.append(times[math.ceil(.95*len(times))-1])
+  late.append(statistics.median(vals));queue.append(statistics.median(r['summary']['max_queue'] for r in rs))
+ lines.append(f'| {d.name.removeprefix("load-")} | {late[0]:.2f} → {late[1]:.2f} | {queue[0]:g} → {queue[1]:g} |')
+lines+=['','Producer lateness is actual ingress minus planned arrival. Queue depth is sampled at frame admission, not a continuous high-water mark. Entries are medians across runs.']
 lines+=['','## Ten-minute lifecycle retention','','Each variant runs 6,000 root replacements at ten operations/second. Processes run concurrently; CPU/latency are not compared. Samples capture requested live bytes every 100 operations, before diagnostic collection.','','| Variant | First / last sample live (KiB) | Maximum sampled live (KiB) | Post-collection live (KiB) | JS / graph after shutdown (bytes) |','| --- | --- | --- | --- | --- |']
 for variant in ['solid','native']:
  rows=[json.loads(x) for x in gzip.decompress((root/'soak'/f'{variant}.jsonl.gz').read_bytes()).decode().splitlines()]

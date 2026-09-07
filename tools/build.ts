@@ -537,6 +537,8 @@ const result = await Bun.build({
     entry,
     features: buildPlan?.features,
     generatedStyles,
+    reactiveBackend: process.env.POCKET_BENCH_REACTIVITY === "native" ? "native"
+      : process.env.POCKET_BENCH_REACTIVITY === "solid" ? "solid" : undefined,
   })],
 });
 if (!result.success) {

@@ -40,6 +40,13 @@ extern void pocket_host_boot_stage(int stage);
 #define BENCH_STAGE(stage) ((void)(stage))
 #endif
 
+#ifdef POCKET_RUNTIME_BENCH_INSTALL
+extern void pocket_bench_ui_write(void);
+#define BENCH_UI_WRITE() pocket_bench_ui_write()
+#else
+#define BENCH_UI_WRITE() ((void)0)
+#endif
+
 typedef enum {
   HostCreateNode,
   HostDestroyNode,
@@ -314,10 +321,12 @@ static JSValue host_operation(
           !uint_argument(ctx, argc, argv, 1, &ua) ||
           !float_argument(ctx, argc, argv, 2, &da)) return JS_EXCEPTION;
       ui_set_prop(a, ua, da);
+      BENCH_UI_WRITE();
       return JS_UNDEFINED;
     case HostSetPropBatch:
       if (!bytes_argument(ctx, argc, argv, 0, &bytes, &byte_length)) return JS_EXCEPTION;
       ui_set_prop_batch(bytes, byte_length);
+      BENCH_UI_WRITE();
       return JS_UNDEFINED;
     case HostSetText:
     case HostReplaceText:
@@ -325,6 +334,7 @@ static JSValue host_operation(
           !string_argument(ctx, argc, argv, 1, &text, &text_length)) return JS_EXCEPTION;
       if (magic == HostSetText) ui_set_text(a, (const uint8_t *)text, text_length);
       else ui_replace_text(a, (const uint8_t *)text, text_length);
+      BENCH_UI_WRITE();
       JS_FreeCString(ctx, text);
       return JS_UNDEFINED;
     case HostUploadTexture:
@@ -614,14 +624,24 @@ int pocket_runtime_boot(
   ui_set_viewport((float)width, (float)height);
   REPORT_BOOT_STAGE(3);
 
+#ifdef POCKET_RUNTIME_BENCH_INSTALL
+  extern JSRuntime *pocket_bench_runtime(void);
+  runtime = pocket_bench_runtime();
+#else
   runtime = JS_NewRuntime();
+#endif
   if (runtime == 0) {
     set_error("QuickJS runtime allocation failed");
     pocket_runtime_shutdown();
     return 0;
   }
   REPORT_BOOT_STAGE(4);
+#ifdef POCKET_RUNTIME_BENCH_INSTALL
+  extern size_t pocket_bench_stack_limit(void);
+  JS_SetMaxStackSize(runtime, pocket_bench_stack_limit());
+#else
   JS_SetMaxStackSize(runtime, 256 * 1024);
+#endif
   context = JS_NewContext(runtime);
   if (context == 0) {
     set_error("QuickJS context allocation failed");
@@ -635,6 +655,14 @@ int pocket_runtime_boot(
     pocket_runtime_shutdown();
     return 0;
   }
+#ifdef POCKET_RUNTIME_BENCH_INSTALL
+  extern int pocket_bench_install(JSContext *ctx);
+  if (pocket_bench_install(context) < 0) {
+    take_exception(context);
+    pocket_runtime_shutdown();
+    return 0;
+  }
+#endif
   REPORT_BOOT_STAGE(6);
 
   JSValue pack_value = JS_NewArrayBuffer(

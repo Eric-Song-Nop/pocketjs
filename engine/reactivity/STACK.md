@@ -9,6 +9,7 @@ Target: the production client reactive surface of **Solid 1.9.13**, including `s
 | 3 | `feat/native-reactivity-solid` | Pinned Solid public API adapter; C graph replaces JS dependency tracking/traversal; ownership and public API orchestration remain JS |
 | 4 | `feat/native-reactivity-public-api` | Async host, public API/store differential tests, declarations, compatibility inventory and full-adapter measurements |
 | 5 | `docs/reactivity-benchmark-design` | Production-host benchmark design: compute, memory, causal response, workload protocol and publication gates |
+| 6 | `feat/reactivity-host-benchmark` | Linux production QuickJS/UI benchmark, paired graph/list/app replay, response timestamps and allocator diagnostics |
 
 The numeric prototype remains an experiment baseline. It is not the complete API implementation. Layer 3 preserves Solid's high-level code with attribution while replacing dependency operations. That is a native dependency graph with JS public API semantics, not a fallback to Solid's JS graph. Ownership and effect orchestration are not claimed to execute in C. Full-adapter performance must be measured again; the prototype's 21–28× audit ratios do not transfer by assumption.
 

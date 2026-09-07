@@ -49,3 +49,14 @@ fixture checks 16-byte alignment, allocation/reallocation calls, and cleanup.
 This test needs `rustup`, the pinned nightly, and a C compiler. The Rust unit
 texture test uses the default allocator and covers upload behavior, not the
 `CAllocator` allocation path.
+
+## Reactivity benchmark installation
+
+`POCKET_RUNTIME_BENCH_INSTALL` lets the benchmark embedding provide
+`pocket_bench_runtime()`, `pocket_bench_install(ctx)`,
+`pocket_bench_stack_limit()` and `pocket_bench_ui_write()`. The runtime invokes
+the installer after registering the native UI operations and before bundle
+evaluation. UI write hooks run after property and text operations return.
+Production builds leave this opt-in undefined and retain their allocator,
+256 KiB stack limit and operation path. The runnable harness is documented in
+[`engine/reactivity/benchmarks/host`](../reactivity/benchmarks/host/README.md).

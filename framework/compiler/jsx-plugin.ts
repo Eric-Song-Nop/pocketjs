@@ -573,6 +573,8 @@ export function jsxPlugin(
     entry?: string;
     features?: BuildFeatures;
     generatedStyles?: string;
+    /** Benchmark opt-in: app, store and universal renderer share this runtime. */
+    reactiveBackend?: "solid" | "native";
   } = {},
 ): BunPlugin {
   return {
@@ -583,10 +585,23 @@ export function jsxPlugin(
       // otherwise identical packages at different paths form two reactive
       // ownership domains and lifecycle hooks silently stop crossing it.
       build.onResolve({ filter: /^solid-js$/ }, () => ({
-        path: SOLID_RUNTIME_PATH,
+        path: opts.reactiveBackend === "native"
+          ? fileURLToPath(new URL("../../engine/reactivity/solid/index.js", import.meta.url))
+          : opts.reactiveBackend === "solid"
+            ? fileURLToPath(new URL("../../engine/reactivity/node_modules/solid-js/dist/solid.js", import.meta.url))
+            : SOLID_RUNTIME_PATH,
+      }));
+      build.onResolve({ filter: /^solid-js\/store$/ }, () => ({
+        path: opts.reactiveBackend === "native"
+          ? fileURLToPath(new URL("../../engine/reactivity/solid/store.js", import.meta.url))
+          : fileURLToPath(new URL(opts.reactiveBackend === "solid"
+            ? "../../engine/reactivity/node_modules/solid-js/store/dist/store.js"
+            : "../../node_modules/solid-js/store/dist/store.js", import.meta.url)),
       }));
       build.onResolve({ filter: /^solid-js\/universal$/ }, () => ({
-        path: SOLID_UNIVERSAL_RUNTIME_PATH,
+        path: opts.reactiveBackend
+          ? fileURLToPath(new URL("../../engine/reactivity/node_modules/solid-js/universal/dist/universal.js", import.meta.url))
+          : SOLID_UNIVERSAL_RUNTIME_PATH,
       }));
       build.onResolve({ filter: /^@pocketjs\/framework(?:\/.*)?$/ }, (args) => {
         const path = packagePath(args.path, framework);

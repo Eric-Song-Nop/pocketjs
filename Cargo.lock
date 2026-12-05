@@ -2090,6 +2090,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocket-guest-oxide"
+version = "0.17.0"
+dependencies = [
+ "pocket-drivers",
+ "pocket-package",
+ "pocket-runtime",
+ "quickjs-oxide-core",
+]
+
+[[package]]
 name = "pocket-guest-rquickjs"
 version = "0.17.0"
 dependencies = [
@@ -2106,10 +2116,12 @@ version = "0.17.0"
 dependencies = [
  "pocket-archive",
  "pocket-drivers",
+ "pocket-guest-oxide",
  "pocket-package",
  "pocket-render-esp-ppa",
  "pocket-runtime",
  "pocket-spec",
+ "quickjs-oxide-core",
 ]
 
 [[package]]
@@ -2937,6 +2949,21 @@ checksum = "cdcc8dd4e2f670d309a5f0e83fe36dfdc05af317008fea29144da1a2ac858e5e"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "quickjs-oxide-core"
+version = "0.5.0"
+source = "git+https://github.com/pocket-nexus/quickjs-oxide.git?branch=feat%2Fperceus-ui#95686476a9d35351c03bbb8ffbdc7c3b27db7038"
+dependencies = [
+ "hashbrown 0.17.1",
+ "libm",
+ "quickjs-oxide-regexp",
+]
+
+[[package]]
+name = "quickjs-oxide-regexp"
+version = "0.5.0"
+source = "git+https://github.com/pocket-nexus/quickjs-oxide.git?branch=feat%2Fperceus-ui#95686476a9d35351c03bbb8ffbdc7c3b27db7038"
 
 [[package]]
 name = "quote"

@@ -44,6 +44,7 @@ members = [
     "engine/driver-kit",
     "engine/guest-rquickjs",
     "engine/guest-jsc",
+    "engine/guest-oxide",
     "platforms/apple",
     "engine/modules/media",
     "engine/package",
@@ -112,6 +113,7 @@ default-members = [
     "engine/driver-kit",
     "engine/guest-rquickjs",
     "engine/guest-jsc",
+    "engine/guest-oxide",
     "engine/modules/media",
     "engine/package",
     "engine/physics",
@@ -181,6 +183,7 @@ pocket-gles2 = { path = "devices/gles/pocket-gles2", version = "0.17.0", default
 pocket-glyph-pages = { path = "engine/render/glyph-pages", version = "0.17.0", default-features = false }
 pocket-guest-rquickjs = { path = "engine/guest-rquickjs", version = "0.17.0", default-features = false }
 pocket-guest-jsc = { path = "engine/guest-jsc", version = "0.17.0", default-features = false }
+pocket-guest-oxide = { path = "engine/guest-oxide", version = "0.17.0", default-features = false }
 pocket-idf-runtime = { path = "programs/esp-idf/archive", version = "0.17.0", default-features = false }
 pocket-linux-alsa = { path = "platforms/linux/alsa", version = "0.17.0", default-features = false }
 pocket-linux-drm = { path = "platforms/linux/drm", version = "0.17.0", default-features = false }
@@ -286,8 +289,19 @@ codegen-units = 1
 [profile.release.package."pocketjs-wasm"]
 opt-level = "s"
 
+[profile.release]
+lto = "thin"
+
 [profile.release.package."pocket-idf-runtime"]
-codegen-units = 16
+codegen-units = 1
+opt-level = 3
+
+[profile.release.package."pocket-guest-oxide"]
+codegen-units = 1
+opt-level = 3
+
+[profile.release.package."quickjs-oxide-core"]
+codegen-units = 1
 opt-level = 3
 
 [profile.release.package."pocketjs-gba"]

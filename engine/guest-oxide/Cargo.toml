@@ -1,0 +1,18 @@
+[package]
+name = "pocket-guest-oxide"
+version = "0.17.0"
+edition = "2024"
+license = "MIT"
+description = "PocketJS guest over quickjs-oxide-core (no_std, OXBC bytecode, Perceus RC, PackedStruct)"
+publish = false
+
+[dependencies]
+oxide-core = { git = "https://github.com/pocket-nexus/quickjs-oxide.git", branch = "feat/perceus-ui", package = "quickjs-oxide-core", default-features = false }
+pocket-drivers = { workspace = true, default-features = false }
+pocket-package = { workspace = true, default-features = false }
+pocket-runtime = { workspace = true, default-features = false }
+
+[features]
+default = ["perceus-stats"]
+perceus-stats = ["oxide-core/perceus-stats"]
+std = []

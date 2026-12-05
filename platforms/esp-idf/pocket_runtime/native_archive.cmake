@@ -51,12 +51,19 @@ function(pocketjs_link_native component_dir crate archive override)
         if(IDF_TARGET STREQUAL "esp32s3")
             list(APPEND unstable "-Zbuild-std=core,alloc")
         endif()
+        set(cargo_feature_args)
+        set(cargo_lock_arg "--locked")
+        if(POCKETJS_CARGO_FEATURES)
+            list(APPEND cargo_feature_args "--features" "${POCKETJS_CARGO_FEATURES}")
+            set(cargo_lock_arg)
+        endif()
         add_custom_command(OUTPUT "${native_archive}"
             COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${cargo_target}" "RUSTC=${POCKETJS_RUSTC}"
                 "CARGO_ENCODED_RUSTFLAGS=" "RUSTFLAGS=" "RUSTC_WRAPPER=" "RUSTC_WORKSPACE_WRAPPER="
-                "CARGO_PROFILE_RELEASE_PANIC=abort" "CARGO_PROFILE_RELEASE_LTO=false"
-                "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" "CARGO_PROFILE_RELEASE_OPT_LEVEL=3"
-                "${POCKETJS_CARGO}" build ${unstable} --release --locked --no-default-features
+                "CARGO_PROFILE_RELEASE_PANIC=abort" "CARGO_PROFILE_RELEASE_LTO=thin"
+                "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1" "CARGO_PROFILE_RELEASE_OPT_LEVEL=3"
+                "${POCKETJS_CARGO}" build ${unstable} --release ${cargo_lock_arg} --no-default-features
+                ${cargo_feature_args}
                 --target "${rust_target}" --manifest-path "${native_root}/Cargo.toml"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${cargo_target}/prepared/${rust_target}"
             COMMAND "${CMAKE_COMMAND}" -E copy "${raw_archive}" "${native_archive}"

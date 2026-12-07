@@ -2953,7 +2953,7 @@ dependencies = [
 [[package]]
 name = "quickjs-oxide-core"
 version = "0.5.0"
-source = "git+https://github.com/pocket-nexus/quickjs-oxide.git?branch=feat%2Fperceus-ui#317f84bc229354305671a94ef157a84d8c0e38a3"
+source = "git+https://github.com/pocket-nexus/quickjs-oxide.git?branch=feat%2Fperceus-ui#9406dfd921ad5f771406b1d1226d1db9df56fe3b"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -2963,7 +2963,7 @@ dependencies = [
 [[package]]
 name = "quickjs-oxide-regexp"
 version = "0.5.0"
-source = "git+https://github.com/pocket-nexus/quickjs-oxide.git?branch=feat%2Fperceus-ui#317f84bc229354305671a94ef157a84d8c0e38a3"
+source = "git+https://github.com/pocket-nexus/quickjs-oxide.git?branch=feat%2Fperceus-ui#9406dfd921ad5f771406b1d1226d1db9df56fe3b"
 
 [[package]]
 name = "quote"

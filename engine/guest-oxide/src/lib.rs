@@ -96,14 +96,14 @@ impl Default for OxideGuestConfig {
         let low = RuntimeOptions::low_memory();
         Self {
             profile: BindingProfile::Idf,
-            heap_limit: 24 * 1024 * 1024,
+            heap_limit: 4 * 1024 * 1024,
             min_heap: low.min_heap,
             gc_growth: low.growth,
             compact_frag_pct: low.compact_fragmentation_pct,
             stack_limit: 16_384,
             native_stack_budget: 128 * 1024,
             low_memory: true,
-            manual_gc: true,
+            manual_gc: false,
             dev_atomic_mode: false,
             monotonic_ns: None,
             log_fn: None,

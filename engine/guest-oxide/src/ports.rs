@@ -102,6 +102,9 @@ impl M5PortState {
     /// Returns `true` only when an actively subscribed stream has fresh data
     /// that requires waking JavaScript on this frame.
     pub fn poll_bridge(&mut self) -> bool {
+        if self.imu_stream_cb.is_none() && self.power_stream_cb.is_none() {
+            return false;
+        }
         let Some(mut bridge) = self.bridge.take() else {
             return self.has_pending_stream_delivery();
         };

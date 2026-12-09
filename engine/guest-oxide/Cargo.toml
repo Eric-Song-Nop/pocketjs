@@ -16,3 +16,6 @@ pocket-runtime = { workspace = true, default-features = false }
 default = ["perceus-stats"]
 perceus-stats = ["oxide-core/perceus-stats"]
 std = []
+
+[dev-dependencies]
+pocketjs-core = { workspace = true, default-features = false }

@@ -9,6 +9,9 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+pub mod ports;
+pub mod pui;
+
 use alloc::{boxed::Box, format, rc::Rc, string::String, vec::Vec};
 use core::cell::RefCell;
 
@@ -35,6 +38,31 @@ use pocket_runtime::{
     Guest, GuestEnvironment, GuestFrame, OpArg, OpContext, OpResult, RuntimeError,
 };
 
+pub use ports::{BridgeValue, M5DeviceBridge, M5PortState};
+pub use pui::{PuiFrameCounters, PuiMountSlot};
+
+/// Canonical `SHA-256("quickjs-oxide-core-oxbc-v4")` engine ABI label accepted
+/// in `QJBC` v1 envelopes alongside the exact semantic `OXBC` format fingerprint
+/// (`docs/perceus-ui/implementation.md` §8.2 & §8.4).
+pub const OXIDE_ENGINE_ABI_V4_SHA256: [u8; 32] = [
+    0xf5, 0xfe, 0x5d, 0xb5, 0x49, 0xd8, 0x2b, 0x66, 0x0d, 0x03, 0xda, 0x40, 0x0a, 0x5f, 0x3f,
+    0xb6, 0x58, 0x33, 0xec, 0x5b, 0xd0, 0x7a, 0x45, 0xae, 0x00, 0xcf, 0x24, 0xcd, 0x45, 0xbe,
+    0xce, 0x9a,
+];
+
+/// Returns the 32-byte bytecode format fingerprint expected by this `oxide-core`
+/// build (`docs/perceus-ui/implementation.md` §8.4).
+pub const fn engine_fingerprint() -> [u8; 32] {
+    image::image_engine_fingerprint()
+}
+
+fn hex_prefix8(bytes: &[u8; 32]) -> String {
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BindingProfile {
     #[default]
@@ -52,6 +80,13 @@ pub struct OxideGuestConfig {
     pub stack_limit: u32,
     pub native_stack_budget: usize,
     pub low_memory: bool,
+    /// When `true` (default), Protocol v1 apps disable growth-triggered GC
+    /// during active frames and run manual collection only on idle frames or
+    /// page changes (`docs/perceus-ui/implementation.md` §8.2 & §10).
+    pub manual_gc: bool,
+    /// When `true`, Protocol v1 steps use `Runtime::step_linear_atomic` (`E2`)
+    /// so a throwing step restores the exact pre-step model root.
+    pub dev_atomic_mode: bool,
     pub monotonic_ns: Option<fn() -> u64>,
     pub log_fn: Option<fn(i32, &[u8])>,
 }
@@ -68,6 +103,8 @@ impl Default for OxideGuestConfig {
             stack_limit: 16_384,
             native_stack_budget: 128 * 1024,
             low_memory: true,
+            manual_gc: true,
+            dev_atomic_mode: false,
             monotonic_ns: None,
             log_fn: None,
         }
@@ -190,6 +227,13 @@ pub struct OxideGuestInner {
     frame_handle: Option<Handle>,
     empty_array_handle: Option<Handle>,
     frame_keys: Option<FrameKeys>,
+    // Protocol v1 (Perceus-UI `ui.__pui_mount`)
+    pui_slot: Rc<RefCell<PuiMountSlot>>,
+    pui_app: Option<pui::PuiAppState>,
+    // Device ports (`ui.__pui_ports`) & deferred legacy `globalThis.m5` hooks
+    m5_ports: Rc<RefCell<M5PortState>>,
+    deferred_m5_fns: Option<(Rc<HostFn>, Rc<HostFn>, Rc<HostFn>)>,
+    // Legacy `ui.__mountLinear` fallback
     linear_cached: bool,
     linear_steps: Vec<Handle>,
     linear_views: Vec<Handle>,
@@ -211,6 +255,10 @@ impl OxideGuestInner {
             frame_handle: None,
             empty_array_handle: None,
             frame_keys: None,
+            pui_slot: Rc::new(RefCell::new(PuiMountSlot::default())),
+            pui_app: None,
+            m5_ports: Rc::new(RefCell::new(M5PortState::default())),
+            deferred_m5_fns: None,
             linear_cached: false,
             linear_steps: Vec::new(),
             linear_views: Vec::new(),
@@ -225,6 +273,20 @@ impl OxideGuestInner {
 
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    pub fn pui_counters(&self) -> PuiFrameCounters {
+        self.pui_app
+            .as_ref()
+            .map_or_else(PuiFrameCounters::default, |app| app.counters)
+    }
+
+    pub fn is_pui_mounted(&self) -> bool {
+        self.pui_app.is_some()
+    }
+
+    pub fn set_m5_bridge(&mut self, bridge: Box<dyn M5DeviceBridge>) {
+        self.m5_ports.borrow_mut().bridge = Some(bridge);
     }
 
     pub fn memory_report(&self) -> Option<MemoryReport> {
@@ -809,6 +871,8 @@ fn mount_ui(
     profile: BindingProfile,
     log_fn: Option<fn(i32, &[u8])>,
     step_mask: Rc<core::cell::Cell<u64>>,
+    pui_slot: Rc<RefCell<PuiMountSlot>>,
+    m5_ports: Rc<RefCell<M5PortState>>,
 ) -> Result<Option<Handle>, Throw> {
     mount_console(cx, log_fn)?;
     let global = cx.global_object();
@@ -819,20 +883,37 @@ fn mount_ui(
                 continue;
             }
             let dispatcher = ops.clone();
-            let body: Rc<HostFn> =
-                Rc::new(move |cx, call| invoke_op(cx, call, &dispatcher, descriptor, profile));
+            let destroy_slot = if descriptor.id == 2 {
+                Some(Rc::clone(&pui_slot))
+            } else {
+                None
+            };
+            let body: Rc<HostFn> = Rc::new(move |cx, call| {
+                if let Some(slot) = &destroy_slot {
+                    let mut st = slot.borrow_mut();
+                    st.destroy_burst_count = st.destroy_burst_count.saturating_add(1);
+                }
+                invoke_op(cx, call, &dispatcher, descriptor, profile)
+            });
+            // E3 (`implementation.md` §8.2): PocketJS UI host ops are pure leaf
+            // operations that never retain arguments or re-enter JavaScript, so
+            // calling `setText` with dynamic strings does not mark them shared.
             let func = s
                 .cx()
-                .new_host_function(
+                .new_host_function_non_retaining(
                     descriptor.name,
                     descriptor.args.len() as u32,
-                    false,
                     &[],
                     body,
                 )
                 .map_err(|e| heap_throw(s.cx(), e))?;
             define_data(s.cx(), *ui, descriptor.name, Value::object(func))?;
         }
+
+        // Perceus-UI Protocol v1 helpers (`__pui_mount`, `__buttons`, `flushCommands`,
+        // `getNodeBounds`, `__pui_notifyPageChange`) and typed hardware ports (`__pui_ports`).
+        pui::mount_pui_helpers(s.cx(), *ui, ops, pui_slot)?;
+        ports::mount_pui_ports(s.cx(), *ui, m5_ports)?;
 
         let host_str = s.new_string(env.host).map_err(|e| heap_throw(s.cx(), e))?;
         define_data(s.cx(), *ui, "__host", *host_str)?;
@@ -1402,7 +1483,36 @@ fn call_linear_frame(
     Ok(())
 }
 
+fn verify_oxbc_fingerprint(inner: &mut OxideGuestInner, bytes: &[u8]) -> Result<(), RuntimeError> {
+    let expected = engine_fingerprint();
+    let actual = match image::peek_image_fingerprint(bytes) {
+        Ok(fp) => fp,
+        Err(e) => {
+            let msg = format!("OXBC header rejected before load: {e}");
+            if let Some(f) = inner.config.log_fn {
+                f(4, msg.as_bytes());
+            }
+            inner.last_error = Some(msg);
+            return Err(RuntimeError::Guest);
+        }
+    };
+    if actual != expected {
+        let msg = format!(
+            "OXBC engine fingerprint mismatch: image={}, device={}",
+            hex_prefix8(&actual),
+            hex_prefix8(&expected)
+        );
+        if let Some(f) = inner.config.log_fn {
+            f(4, msg.as_bytes());
+        }
+        inner.last_error = Some(msg);
+        return Err(RuntimeError::UnsupportedOperation);
+    }
+    Ok(())
+}
+
 fn eval_oxbc(inner: &mut OxideGuestInner, bytes: &[u8]) -> Result<(), RuntimeError> {
+    verify_oxbc_fingerprint(inner, bytes)?;
     let t0 = inner.config.monotonic_ns.map_or(0, |f| f());
     let run_res = {
         let rt = inner.runtime.as_mut().ok_or(RuntimeError::Guest)?;
@@ -1429,9 +1539,64 @@ fn eval_oxbc(inner: &mut OxideGuestInner, bytes: &[u8]) -> Result<(), RuntimeErr
     if let Err(thrown) = jobs_res {
         return Err(inner.record_throw(thrown));
     }
+
+    // If the evaluated image registered a Protocol v1 application via
+    // `ui.__pui_mount(app)`, execute the Protocol v1 mount sequence immediately
+    // (`init -> set_linear_state_cloned -> view -> checkpoint -> post -> run_jobs`)
+    // and switch the heap to manual GC policy (`implementation.md` §7.1 & §8.2).
+    let manual_gc = inner.config.manual_gc;
+    let pui_slot = Rc::clone(&inner.pui_slot);
+    let mount_res = {
+        let rt = inner.runtime.as_mut().ok_or(RuntimeError::Guest)?;
+        pui::try_mount_pui_app(rt, &pui_slot, manual_gc)
+    };
+    match mount_res {
+        Ok(Some(app)) => {
+            inner.pui_app = Some(app);
+        }
+        Ok(None) => {}
+        Err(msg) => {
+            if let Some(f) = inner.config.log_fn {
+                f(4, msg.as_bytes());
+            }
+            inner.last_error = Some(msg);
+            return Err(RuntimeError::Guest);
+        }
+    }
+
     let t1 = inner.config.monotonic_ns.map_or(0, |f| f());
     inner.boot_us = (t1.saturating_sub(t0)) / 1000;
     Ok(())
+}
+
+fn install_m5_object_on_runtime(
+    rt: &mut Runtime,
+    sync_fn: Rc<HostFn>,
+    request_fn: Rc<HostFn>,
+    textures_fn: Rc<HostFn>,
+) -> Result<(), Throw> {
+    rt.scope(|s| {
+        let global = s.global_object();
+        let m5 = s.new_object().map_err(|e| heap_throw(s.cx(), e))?;
+        let f_sync = s
+            .cx()
+            .new_host_function("sync", 4, false, &[], sync_fn)
+            .map_err(|e| heap_throw(s.cx(), e))?;
+        define_data(s.cx(), *m5, "sync", Value::object(f_sync))?;
+        let f_req = s
+            .cx()
+            .new_host_function("request", 1, false, &[], request_fn)
+            .map_err(|e| heap_throw(s.cx(), e))?;
+        define_data(s.cx(), *m5, "request", Value::object(f_req))?;
+        let f_tex = s
+            .cx()
+            .new_host_function("textures", 1, false, &[], textures_fn)
+            .map_err(|e| heap_throw(s.cx(), e))?;
+        define_data(s.cx(), *m5, "textures", Value::object(f_tex))?;
+        let mode = s.new_string("js").map_err(|e| heap_throw(s.cx(), e))?;
+        define_data(s.cx(), *m5, "mode", *mode)?;
+        define_data(s.cx(), global, "m5", m5.into())
+    })
 }
 
 impl Guest for OxideGuest {
@@ -1451,6 +1616,8 @@ impl Guest for OxideGuest {
         inner.frame_handle = None;
         inner.empty_array_handle = None;
         inner.frame_keys = None;
+        inner.pui_app = None;
+        *inner.pui_slot.borrow_mut() = PuiMountSlot::default();
         inner.linear_cached = false;
         inner.linear_steps.clear();
         inner.linear_views.clear();
@@ -1506,7 +1673,13 @@ impl Guest for OxideGuest {
             }
         };
 
+        // Perform an initial hardware bridge poll before mounting so boot-time
+        // `m5.rtc.read` / `data.fs.readText` / `m5.power` already see live values.
+        let _ = inner.m5_ports.borrow_mut().poll_bridge();
+
         let mask_clone = inner.linear_step_mask.clone();
+        let pui_slot_clone = Rc::clone(&inner.pui_slot);
+        let m5_ports_clone = Rc::clone(&inner.m5_ports);
         let init_res = {
             let mut cx = rt.native_cx();
             mount_ui(
@@ -1516,6 +1689,8 @@ impl Guest for OxideGuest {
                 cfg.profile,
                 cfg.log_fn,
                 mask_clone,
+                pui_slot_clone,
+                m5_ports_clone,
             )
             .and_then(|pak_handle| {
                 cx.scope(|s| {
@@ -1534,15 +1709,27 @@ impl Guest for OxideGuest {
                 })
             })
         };
+
+        let deferred_m5 = inner.deferred_m5_fns.clone();
+        let m5_res = if init_res.is_ok() {
+            if let Some((sync_fn, req_fn, tex_fn)) = deferred_m5 {
+                install_m5_object_on_runtime(&mut rt, sync_fn, req_fn, tex_fn)
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        };
+
         inner.runtime = Some(rt);
         inner.frame_keys = Some(keys);
-        match init_res {
-            Ok((pak_handle, empty_h)) => {
+        match (init_res, m5_res) {
+            (Ok((pak_handle, empty_h)), Ok(())) => {
                 inner.pak_handle = pak_handle;
                 inner.empty_array_handle = Some(empty_h);
                 Ok(())
             }
-            Err(thrown) => Err(inner.record_throw(thrown)),
+            (Err(thrown), _) | (_, Err(thrown)) => Err(inner.record_throw(thrown)),
         }
     }
 
@@ -1563,8 +1750,41 @@ impl Guest for OxideGuest {
             envelope
         } else {
             match pocket_package::bytecode::parse(envelope) {
-                Ok(env) if image::has_magic(env.bytecode) => env.bytecode,
-                _ => return Err(RuntimeError::UnsupportedOperation),
+                Ok(env) => {
+                    let expected_fp = engine_fingerprint();
+                    if env.engine_abi != expected_fp
+                        && env.engine_abi != OXIDE_ENGINE_ABI_V4_SHA256
+                    {
+                        let msg = format!(
+                            "QJBC engine ABI fingerprint mismatch: envelope={}, expected={} (or OXBC v4 ABI {})",
+                            hex_prefix8(&env.engine_abi),
+                            hex_prefix8(&expected_fp),
+                            hex_prefix8(&OXIDE_ENGINE_ABI_V4_SHA256),
+                        );
+                        if let Some(f) = inner.config.log_fn {
+                            f(4, msg.as_bytes());
+                        }
+                        inner.last_error = Some(msg);
+                        return Err(RuntimeError::UnsupportedOperation);
+                    }
+                    if !image::has_magic(env.bytecode) {
+                        let msg = String::from("QJBC payload is not an OXBC bytecode image");
+                        if let Some(f) = inner.config.log_fn {
+                            f(4, msg.as_bytes());
+                        }
+                        inner.last_error = Some(msg);
+                        return Err(RuntimeError::UnsupportedOperation);
+                    }
+                    env.bytecode
+                }
+                Err(_) => {
+                    let msg = String::from("invalid QJBC bytecode envelope");
+                    if let Some(f) = inner.config.log_fn {
+                        f(4, msg.as_bytes());
+                    }
+                    inner.last_error = Some(msg);
+                    return Err(RuntimeError::UnsupportedOperation);
+                }
             }
         };
         eval_oxbc(&mut inner, payload)
@@ -1572,6 +1792,35 @@ impl Guest for OxideGuest {
 
     fn frame(&mut self, frame: &GuestFrame<'_>) -> Result<(), RuntimeError> {
         let mut inner = self.inner.borrow_mut();
+
+        // Protocol v1 path (`ui.__pui_mount`, `implementation.md` §7–§8).
+        if inner.pui_app.is_some() {
+            let dev_atomic = inner.config.dev_atomic_mode;
+            let manual_gc = inner.config.manual_gc;
+            let log_fn = inner.config.log_fn;
+            let OxideGuestInner {
+                runtime,
+                pui_app,
+                pui_slot,
+                m5_ports,
+                last_error,
+                ..
+            } = &mut *inner;
+            let rt = runtime.as_mut().ok_or(RuntimeError::Guest)?;
+            let app = pui_app.as_mut().expect("checked");
+            if let Err(msg) = pui::drive_pui_frame(
+                rt, app, pui_slot, m5_ports, frame, dev_atomic, manual_gc, log_fn,
+            ) {
+                if let Some(f) = log_fn {
+                    f(4, msg.as_bytes());
+                }
+                *last_error = Some(msg);
+                return Err(RuntimeError::Guest);
+            }
+            return Ok(());
+        }
+
+        // Legacy `ui.__mountLinear` fallback path.
         if inner
             .runtime
             .as_ref()
@@ -1658,6 +1907,10 @@ impl Guest for OxideGuest {
 
     fn collect(&mut self) -> Result<(), RuntimeError> {
         let mut inner = self.inner.borrow_mut();
+        if inner.pui_app.is_some() {
+            // Protocol v1 drains jobs inside active frames and skips JS on idle frames.
+            return Ok(());
+        }
         self.collect_inner(&mut inner)
     }
 
@@ -1666,14 +1919,24 @@ impl Guest for OxideGuest {
         let pak_h = inner.pak_handle.take();
         let frame_h = inner.frame_handle.take();
         let empty_h = inner.empty_array_handle.take();
+        let mut pui_app = inner.pui_app.take();
+        let pui_slot_h = inner.pui_slot.borrow_mut().app_handle.take();
+        *inner.pui_slot.borrow_mut() = PuiMountSlot::default();
         let step_hs = core::mem::take(&mut inner.linear_steps);
         let view_hs = core::mem::take(&mut inner.linear_views);
         let pre_h = inner.linear_pre.take();
         let post_h = inner.linear_post.take();
         inner.linear_cached = false;
         inner.frame_keys = None;
+        let m5_ports = Rc::clone(&inner.m5_ports);
         if let Some(rt) = &mut inner.runtime {
+            m5_ports.borrow_mut().release_handles(rt);
             let _ = rt.take_linear_state();
+            if let Some(app) = &mut pui_app {
+                app.release_handles(rt);
+            } else if let Some(h) = pui_slot_h {
+                rt.release(h);
+            }
             if let Some(h) = pak_h {
                 let val = rt.held(h);
                 let _ = rt.detach_array_buffer(val);
@@ -1713,9 +1976,18 @@ impl OxideGuest {
         }
         Ok(())
     }
+
+    /// Attach a typed hardware bridge for `ui.__pui_ports` (`m5.buzzer`,
+    /// `m5.vibe`, `m5.imu`, `m5.rtc`, `m5.power`, `data.fs`). May be called
+    /// either before or after `Guest::initialize`.
+    pub fn set_m5_bridge(&self, bridge: Box<dyn M5DeviceBridge>) {
+        self.inner.borrow_mut().set_m5_bridge(bridge);
+    }
 }
 
-/// Helper to install `globalThis.m5` namespace on a booted `OxideGuest`.
+/// Helper to install `globalThis.m5` namespace on an `OxideGuest`.
+/// May be called either before `Guest::initialize` (deferred until init) or
+/// after boot (installed immediately onto the live runtime).
 pub fn install_m5_namespace(
     guest: &OxideGuest,
     sync_fn: Rc<HostFn>,
@@ -1723,33 +1995,21 @@ pub fn install_m5_namespace(
     textures_fn: Rc<HostFn>,
 ) -> Result<(), RuntimeError> {
     let mut inner = guest.inner.borrow_mut();
-    let res = {
-        let rt = inner.runtime.as_mut().ok_or(RuntimeError::Guest)?;
-        rt.scope(|s| {
-            let global = s.global_object();
-            let m5 = s.new_object().map_err(|e| heap_throw(s.cx(), e))?;
-            let f_sync = s
-                .cx()
-                .new_host_function("sync", 4, false, &[], sync_fn)
-                .map_err(|e| heap_throw(s.cx(), e))?;
-            define_data(s.cx(), *m5, "sync", Value::object(f_sync))?;
-            let f_req = s
-                .cx()
-                .new_host_function("request", 1, false, &[], request_fn)
-                .map_err(|e| heap_throw(s.cx(), e))?;
-            define_data(s.cx(), *m5, "request", Value::object(f_req))?;
-            let f_tex = s
-                .cx()
-                .new_host_function("textures", 1, false, &[], textures_fn)
-                .map_err(|e| heap_throw(s.cx(), e))?;
-            define_data(s.cx(), *m5, "textures", Value::object(f_tex))?;
-            let mode = s.new_string("js").map_err(|e| heap_throw(s.cx(), e))?;
-            define_data(s.cx(), *m5, "mode", *mode)?;
-            define_data(s.cx(), global, "m5", m5.into())
-        })
+    inner.deferred_m5_fns = Some((
+        Rc::clone(&sync_fn),
+        Rc::clone(&request_fn),
+        Rc::clone(&textures_fn),
+    ));
+    let res = if let Some(rt) = inner.runtime.as_mut() {
+        install_m5_object_on_runtime(rt, sync_fn, request_fn, textures_fn)
+    } else {
+        Ok(())
     };
     if let Err(thrown) = res {
         return Err(inner.record_throw(thrown));
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

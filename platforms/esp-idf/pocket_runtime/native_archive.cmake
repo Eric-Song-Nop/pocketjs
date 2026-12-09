@@ -27,9 +27,17 @@ function(pocketjs_link_native component_dir crate archive override)
         else()
             set(native_root "${component_dir}/../../../programs/esp-idf/archive")
             set(cargo_cwd "${native_root}")
+            set(_meta_extra_args)
+            set(_oxide_core_meta "${POCKETJS_OXIDE_CORE_PATH}")
+            if(NOT _oxide_core_meta AND DEFINED ENV{OXIDE_CORE_PATH} AND NOT "$ENV{OXIDE_CORE_PATH}" STREQUAL "")
+                set(_oxide_core_meta "$ENV{OXIDE_CORE_PATH}")
+            endif()
+            if(_oxide_core_meta)
+                list(APPEND _meta_extra_args "--oxide-core-path" "${_oxide_core_meta}")
+            endif()
             execute_process(COMMAND "${Python3_EXECUTABLE}"
                 "${component_dir}/tools/native_sources.py" --cargo "${POCKETJS_CARGO}"
-                --manifest "${native_root}/Cargo.toml" --target "${rust_target}"
+                --manifest "${native_root}/Cargo.toml" --target "${rust_target}" ${_meta_extra_args}
                 RESULT_VARIABLE metadata_result OUTPUT_VARIABLE source_patterns ERROR_VARIABLE metadata_error
                 OUTPUT_STRIP_TRAILING_WHITESPACE)
             if(NOT metadata_result EQUAL 0)
@@ -57,13 +65,23 @@ function(pocketjs_link_native component_dir crate archive override)
             list(APPEND cargo_feature_args "--features" "${POCKETJS_CARGO_FEATURES}")
             set(cargo_lock_arg)
         endif()
+        set(cargo_patch_args)
+        set(_oxide_core_override "${POCKETJS_OXIDE_CORE_PATH}")
+        if(NOT _oxide_core_override AND DEFINED ENV{OXIDE_CORE_PATH} AND NOT "$ENV{OXIDE_CORE_PATH}" STREQUAL "")
+            set(_oxide_core_override "$ENV{OXIDE_CORE_PATH}")
+        endif()
+        if(_oxide_core_override)
+            list(APPEND cargo_patch_args "--config"
+                "patch.\"https://github.com/pocket-nexus/quickjs-oxide.git\".quickjs-oxide-core.path=\"${_oxide_core_override}\"")
+            set(cargo_lock_arg)
+        endif()
         add_custom_command(OUTPUT "${native_archive}"
             COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${cargo_target}" "RUSTC=${POCKETJS_RUSTC}"
                 "CARGO_ENCODED_RUSTFLAGS=" "RUSTFLAGS=" "RUSTC_WRAPPER=" "RUSTC_WORKSPACE_WRAPPER="
                 "CARGO_PROFILE_RELEASE_PANIC=abort" "CARGO_PROFILE_RELEASE_LTO=thin"
                 "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1" "CARGO_PROFILE_RELEASE_OPT_LEVEL=3"
                 "${POCKETJS_CARGO}" build ${unstable} --release ${cargo_lock_arg} --no-default-features
-                ${cargo_feature_args}
+                ${cargo_feature_args} ${cargo_patch_args}
                 --target "${rust_target}" --manifest-path "${native_root}/Cargo.toml"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${cargo_target}/prepared/${rust_target}"
             COMMAND "${CMAKE_COMMAND}" -E copy "${raw_archive}" "${native_archive}"

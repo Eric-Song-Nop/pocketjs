@@ -13,7 +13,10 @@ use core::slice;
 use oxide_core::vm::native::HostFn;
 use oxide_core::{ErrorKind, Throw, Value};
 use pocket_drivers::abi::{PocketRuntime, POCKET_STATUS_FAILED, POCKET_STATUS_INVALID, POCKET_STATUS_OK};
-use pocket_guest_oxide::{BindingProfile, OxideGuest, OxideGuestConfig, install_m5_namespace};
+use pocket_guest_oxide::{
+    BindingProfile, BridgeValue, M5DeviceBridge, OxideGuest, OxideGuestConfig, engine_fingerprint,
+    install_m5_namespace,
+};
 use pocket_runtime::abi::Handle;
 
 unsafe extern "C" {
@@ -70,6 +73,19 @@ pub struct PocketOxideStats {
     pub reuse_packed_misses: u64,
     pub packed_inflations: u64,
     pub boot_us: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct PocketOxidePuiStats {
+    pub active_frames: u64,
+    pub idle_frames_skipped: u64,
+    pub manual_gc_runs: u64,
+    pub step_recoveries: u64,
+    pub view_errors: u64,
+    pub last_tick: u64,
+    pub next_wake: i64,
+    pub pui_mounted: bool,
 }
 
 #[repr(C)]
@@ -132,6 +148,8 @@ pub unsafe extern "C" fn pocket_oxide_guest_create(
             stack_limit: c.stack_limit,
             native_stack_budget: c.native_stack_budget,
             low_memory: c.low_memory,
+            manual_gc: true,
+            dev_atomic_mode: false,
             monotonic_ns,
             log_fn: Some(idf_log),
         }
@@ -274,6 +292,72 @@ fn call_bridge_value(
     })
 }
 
+struct CBridgeAdapter {
+    ctx: *mut c_void,
+    next_value: Option<unsafe extern "C" fn(*mut c_void, *mut PocketOxideBridgeValue) -> bool>,
+    dispatch_request: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool>,
+}
+
+impl M5DeviceBridge for CBridgeAdapter {
+    fn poll_values(&mut self, sink: &mut dyn FnMut(BridgeValue<'_>)) {
+        let Some(nv) = self.next_value else {
+            return;
+        };
+        let mut v = PocketOxideBridgeValue {
+            kind: 0,
+            name: ptr::null(),
+            name_len: 0,
+            number: 0.0,
+            text: ptr::null(),
+            text_len: 0,
+            array: ptr::null(),
+            array_len: 0,
+        };
+        while unsafe { nv(self.ctx, &mut v) } {
+            let name_bytes = if v.name.is_null() || v.name_len == 0 {
+                &[][..]
+            } else {
+                unsafe { slice::from_raw_parts(v.name, v.name_len) }
+            };
+            let Ok(name) = core::str::from_utf8(name_bytes) else {
+                continue;
+            };
+            match v.kind {
+                1 => {
+                    let tb = if v.text.is_null() || v.text_len == 0 {
+                        &[][..]
+                    } else {
+                        unsafe { slice::from_raw_parts(v.text, v.text_len) }
+                    };
+                    if let Ok(text) = core::str::from_utf8(tb) {
+                        sink(BridgeValue::Text { name, text });
+                    }
+                }
+                2 => {
+                    let arr = if v.array.is_null() || v.array_len == 0 {
+                        &[][..]
+                    } else {
+                        unsafe { slice::from_raw_parts(v.array, v.array_len) }
+                    };
+                    sink(BridgeValue::Array { name, values: arr });
+                }
+                _ => sink(BridgeValue::Number {
+                    name,
+                    value: v.number,
+                }),
+            }
+        }
+    }
+
+    fn dispatch_request(&mut self, req: &str) -> bool {
+        if let Some(dr) = self.dispatch_request {
+            unsafe { dr(self.ctx, req.as_ptr(), req.len()) }
+        } else {
+            false
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pocket_oxide_guest_install_m5(
     guest: *mut PocketOxideGuest,
@@ -290,6 +374,13 @@ pub unsafe extern "C" fn pocket_oxide_guest_install_m5(
     let next_event = b.next_event;
     let dispatch_request = b.dispatch_request;
     let next_texture = b.next_texture;
+
+    // Attach typed Protocol v1 hardware port bridge (`ui.__pui_ports`).
+    g.guest.set_m5_bridge(Box::new(CBridgeAdapter {
+        ctx: ctx_ptr,
+        next_value,
+        dispatch_request,
+    }));
 
     let scratch_arr: Rc<core::cell::Cell<Option<(oxide_core::Handle, usize)>>> =
         Rc::new(core::cell::Cell::new(None));
@@ -475,6 +566,44 @@ pub unsafe extern "C" fn pocket_oxide_guest_error(
     let sanitized: Vec<u8> = msg.into_iter().map(|b| if b == 0 { b'?' } else { b }).collect();
     g.error_cstr = CString::new(sanitized).unwrap_or_default();
     g.error_cstr.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pocket_oxide_guest_pui_stats(
+    guest: *const PocketOxideGuest,
+    out: *mut PocketOxidePuiStats,
+) -> bool {
+    let Some(g) = (unsafe { guest.as_ref() }) else {
+        return false;
+    };
+    let Some(dst) = (unsafe { out.as_mut() }) else {
+        return false;
+    };
+    let inner = g.guest.inner.borrow();
+    let c = inner.pui_counters();
+    *dst = PocketOxidePuiStats {
+        active_frames: c.active_frames,
+        idle_frames_skipped: c.idle_frames_skipped,
+        manual_gc_runs: c.manual_gc_runs,
+        step_recoveries: c.step_recoveries,
+        view_errors: c.view_errors,
+        last_tick: c.last_tick,
+        next_wake: c.next_wake,
+        pui_mounted: inner.is_pui_mounted(),
+    };
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pocket_oxide_engine_fingerprint(out_32: *mut u8) -> bool {
+    if out_32.is_null() {
+        return false;
+    }
+    let fp = engine_fingerprint();
+    unsafe {
+        ptr::copy_nonoverlapping(fp.as_ptr(), out_32, 32);
+    }
+    true
 }
 
 #[unsafe(no_mangle)]

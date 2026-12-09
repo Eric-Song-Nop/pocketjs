@@ -8,12 +8,22 @@ p = argparse.ArgumentParser()
 p.add_argument("--cargo", required=True)
 p.add_argument("--manifest", required=True)
 p.add_argument("--target", required=True)
+p.add_argument("--oxide-core-path", default="")
 a = p.parse_args()
 manifest = pathlib.Path(a.manifest).resolve()
-metadata = json.loads(subprocess.check_output([
-    a.cargo, "metadata", "--locked", "--no-default-features", "--format-version", "1",
+cmd = [a.cargo, "metadata"]
+if a.oxide_core_path:
+    cmd += [
+        "--config",
+        f'patch."https://github.com/pocket-nexus/quickjs-oxide.git".quickjs-oxide-core.path="{a.oxide_core_path}"',
+    ]
+else:
+    cmd.append("--locked")
+cmd += [
+    "--no-default-features", "--format-version", "1",
     "--filter-platform", a.target, "--manifest-path", str(manifest),
-], cwd=manifest.parent, text=True))
+]
+metadata = json.loads(subprocess.check_output(cmd, cwd=manifest.parent, text=True))
 packages = {v["id"]: v for v in metadata["packages"]}
 start = next(v["id"] for v in packages.values() if pathlib.Path(v["manifest_path"]).resolve() == manifest)
 nodes = {v["id"]: v for v in metadata["resolve"]["nodes"]}

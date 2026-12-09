@@ -54,6 +54,17 @@ typedef struct {
 } pocket_oxide_stats;
 
 typedef struct {
+  uint64_t active_frames;
+  uint64_t idle_frames_skipped;
+  uint64_t manual_gc_runs;
+  uint64_t step_recoveries;
+  uint64_t view_errors;
+  uint64_t last_tick;
+  int64_t next_wake;
+  bool pui_mounted;
+} pocket_oxide_pui_stats;
+
+typedef struct {
   uint32_t kind; /* 0 = number, 1 = text, 2 = array */
   const uint8_t *name;
   size_t name_len;
@@ -80,6 +91,9 @@ int32_t pocket_oxide_guest_install_m5(pocket_oxide_guest *guest,
                                       const pocket_oxide_m5_bridge *bridge);
 bool pocket_oxide_guest_stats(const pocket_oxide_guest *guest,
                               pocket_oxide_stats *out);
+bool pocket_oxide_guest_pui_stats(const pocket_oxide_guest *guest,
+                                  pocket_oxide_pui_stats *out);
+bool pocket_oxide_engine_fingerprint(uint8_t out_32[32]);
 const char *pocket_oxide_guest_error(pocket_oxide_guest *guest);
 void pocket_oxide_guest_destroy(pocket_oxide_guest *guest);
 

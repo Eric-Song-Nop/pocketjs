@@ -4686,6 +4686,92 @@ fn span_uv_in_bounds(
         && (v_end as u32) < (v_limit as u32)
 }
 
+/// Magnified 2x2 block leaf span rasterizer for Xtensa (ESP32-S3) when a
+/// power-of-two `RGBA4444` texture is magnified >= ~1.8x in both axes: samples
+/// 1 texel per 2x2 screen pixel block (4x fewer PSRAM reads, 4-pixel
+/// transparent skip, 32-bit paired opaque stores on two rows at once).
+#[cfg(target_arch = "xtensa")]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+unsafe fn raster_span_rgba4444_rgb565_mag2x2_inbounds(
+    mut p0: *mut u16,
+    mut p1: *mut u16,
+    mut len: usize,
+    step: &SpanStep16,
+    mut u_fp: i32,
+    mut v_fp: i32,
+) {
+    if len == 0 {
+        return;
+    }
+    let tex = step.tex;
+    let du_fp = step.du_fp;
+    let dv_fp = step.dv_fp;
+    let w_shift = step.w_shift;
+    if ((p0 as usize) & 2) != 0 {
+        let idx = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        let px = unsafe { *tex.add(idx as usize) } as u32;
+        if px >= 0x1000 {
+            unsafe {
+                shade_one_rgba4444_rgb565(p0, px);
+                shade_one_rgba4444_rgb565(p1, px);
+            }
+        }
+        unsafe {
+            p0 = p0.add(1);
+            p1 = p1.add(1);
+        }
+        len -= 1;
+    }
+    let pairs = len >> 1;
+    let mut p0_32 = p0.cast::<u32>();
+    let mut p1_32 = p1.cast::<u32>();
+    let du2 = du_fp.wrapping_shl(1);
+    let dv2 = dv_fp.wrapping_shl(1);
+    for _ in 0..pairs {
+        let idx = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+        u_fp = u_fp.wrapping_add(du2);
+        v_fp = v_fp.wrapping_add(dv2);
+        let px = unsafe { *tex.add(idx as usize) } as u32;
+        if px >= 0xf000 {
+            let c = pack_rgba4444_to_rgb565(px) as u32;
+            let pair = c | (c << 16);
+            unsafe {
+                *p0_32 = pair;
+                *p1_32 = pair;
+            }
+        } else if px >= 0x1000 {
+            let a4 = px >> 12;
+            let a5 = (a4 << 1) + (a4 >> 2);
+            let src = pack_rgba4444_to_rgb565(px);
+            let q0 = p0_32.cast::<u16>();
+            let q1 = p1_32.cast::<u16>();
+            unsafe {
+                *q0 = blend_rgb565_packed(*q0, src, a5);
+                *q0.add(1) = blend_rgb565_packed(*q0.add(1), src, a5);
+                *q1 = blend_rgb565_packed(*q1, src, a5);
+                *q1.add(1) = blend_rgb565_packed(*q1.add(1), src, a5);
+            }
+        }
+        unsafe {
+            p0_32 = p0_32.add(1);
+            p1_32 = p1_32.add(1);
+        }
+    }
+    if (len & 1) != 0 {
+        let idx = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+        let px = unsafe { *tex.add(idx as usize) } as u32;
+        if px >= 0x1000 {
+            unsafe {
+                shade_one_rgba4444_rgb565(p0_32.cast::<u16>(), px);
+                shade_one_rgba4444_rgb565(p1_32.cast::<u16>(), px);
+            }
+        }
+    }
+}
+
 /// Pure-integer 16.16 fixed-point affine UV scanline stepper for `RGBA4444` ->
 /// `RGB565` on 32-bit MCU targets (`xtensa` / `riscv32` / `arm`): zero floats,
 /// zero `i64` arithmetic, and zero per-row bounds checks in the scanline loop.
@@ -4719,6 +4805,167 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
         dv_fp: setup.dv_dx,
         w_shift,
     };
+
+    #[cfg(target_arch = "xtensa")]
+    if pow2_ok
+        && mod_alpha >= 255
+        && (row_stride & 1) == 0
+        && setup.du_dx.unsigned_abs() < 0x9000
+        && setup.dv_dx.unsigned_abs() < 0x4800
+        && setup.du_dy.unsigned_abs() < 0x4800
+        && setup.dv_dy.unsigned_abs() < 0x9000
+    {
+        let mut y = inp.min_y;
+        while y + 1 < inp.max_y {
+            let (first0, end0) = setup.rows.next_span();
+            let (first1, end1) = setup.rows.next_span();
+            let cur0 = row_ptr;
+            let cur1 = unsafe { row_ptr.add(row_stride) };
+            row_ptr = unsafe { row_ptr.add(row_stride * 2) };
+            let u_row0 = setup.u_row;
+            let v_row0 = setup.v_row;
+            let u_row1 = u_row0.wrapping_add(setup.du_dy);
+            let v_row1 = v_row0.wrapping_add(setup.dv_dy);
+            setup.u_row = u_row1.wrapping_add(setup.du_dy);
+            setup.v_row = v_row1.wrapping_add(setup.dv_dy);
+            y += 2;
+
+            let mid_first = first0.max(first1);
+            let mid_end = end0.min(end1);
+            if mid_first + 4 <= mid_end {
+                let mid_len = (mid_end - mid_first) as usize;
+                let u_mid = u_row0
+                    .wrapping_add(setup.du_dx.wrapping_mul(mid_first))
+                    .wrapping_add(setup.du_dy >> 1);
+                let v_mid = v_row0
+                    .wrapping_add(setup.dv_dx.wrapping_mul(mid_first))
+                    .wrapping_add(setup.dv_dy >> 1);
+                let m1 = (mid_len as i32) - 1;
+                let u_mid_end = u_mid.wrapping_add(setup.du_dx.wrapping_mul(m1));
+                let v_mid_end = v_mid.wrapping_add(setup.dv_dx.wrapping_mul(m1));
+                if (u_mid as u32) < (u_limit as u32)
+                    && (u_mid_end as u32) < (u_limit as u32)
+                    && (v_mid as u32) < (v_limit as u32)
+                    && (v_mid_end as u32) < (v_limit as u32)
+                {
+                    unsafe {
+                        raster_span_rgba4444_rgb565_mag2x2_inbounds(
+                            cur0.add(mid_first as usize),
+                            cur1.add(mid_first as usize),
+                            mid_len,
+                            &step,
+                            u_mid,
+                            v_mid,
+                        );
+                    }
+                    // Keep triangle silhouette edges sharp at full 1x1 resolution
+                    let edges = [
+                        (cur0, u_row0, v_row0, first0, mid_first),
+                        (cur0, u_row0, v_row0, mid_end, end0),
+                        (cur1, u_row1, v_row1, first1, mid_first),
+                        (cur1, u_row1, v_row1, mid_end, end1),
+                    ];
+                    for (rptr, ur, vr, a, b) in edges {
+                        if a < b {
+                            let elen = (b - a) as usize;
+                            let uf = ur.wrapping_add(setup.du_dx.wrapping_mul(a));
+                            let vf = vr.wrapping_add(setup.dv_dx.wrapping_mul(a));
+                            let em1 = (elen as i32) - 1;
+                            let ue = uf.wrapping_add(setup.du_dx.wrapping_mul(em1));
+                            let ve = vf.wrapping_add(setup.dv_dx.wrapping_mul(em1));
+                            if (uf as u32) < (u_limit as u32)
+                                && (ue as u32) < (u_limit as u32)
+                                && (vf as u32) < (v_limit as u32)
+                                && (ve as u32) < (v_limit as u32)
+                            {
+                                unsafe {
+                                    raster_span_rgba4444_rgb565_inbounds(
+                                        rptr.add(a as usize),
+                                        elen,
+                                        &step,
+                                        uf,
+                                        vf,
+                                    );
+                                }
+                            } else {
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(rptr.add(a as usize), elen)
+                                };
+                                raster_span_rgba4444_rgb565_clamped(
+                                    dst, words, width, tw_max, th_max, uf, vf, setup.du_dx,
+                                    setup.dv_dx,
+                                );
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            // Fallback for narrow/clamped row pairs
+            for (rptr, ur, vr, a, b) in [
+                (cur0, u_row0, v_row0, first0, end0),
+                (cur1, u_row1, v_row1, first1, end1),
+            ] {
+                if a < b {
+                    let elen = (b - a) as usize;
+                    let uf = ur.wrapping_add(setup.du_dx.wrapping_mul(a));
+                    let vf = vr.wrapping_add(setup.dv_dx.wrapping_mul(a));
+                    let em1 = (elen as i32) - 1;
+                    let ue = uf.wrapping_add(setup.du_dx.wrapping_mul(em1));
+                    let ve = vf.wrapping_add(setup.dv_dx.wrapping_mul(em1));
+                    if (uf as u32) < (u_limit as u32)
+                        && (ue as u32) < (u_limit as u32)
+                        && (vf as u32) < (v_limit as u32)
+                        && (ve as u32) < (v_limit as u32)
+                    {
+                        unsafe {
+                            raster_span_rgba4444_rgb565_inbounds(
+                                rptr.add(a as usize),
+                                elen,
+                                &step,
+                                uf,
+                                vf,
+                            );
+                        }
+                    } else {
+                        let dst = unsafe {
+                            core::slice::from_raw_parts_mut(rptr.add(a as usize), elen)
+                        };
+                        raster_span_rgba4444_rgb565_clamped(
+                            dst, words, width, tw_max, th_max, uf, vf, setup.du_dx, setup.dv_dx,
+                        );
+                    }
+                }
+            }
+        }
+        if y < inp.max_y {
+            let (first, end) = setup.rows.next_span();
+            if first < end {
+                let len = (end - first) as usize;
+                let span_ptr = unsafe { row_ptr.add(first as usize) };
+                let u_fp = setup.u_row.wrapping_add(setup.du_dx.wrapping_mul(first));
+                let v_fp = setup.v_row.wrapping_add(setup.dv_dx.wrapping_mul(first));
+                let span_m1 = (len as i32) - 1;
+                let u_end = u_fp.wrapping_add(setup.du_dx.wrapping_mul(span_m1));
+                let v_end = v_fp.wrapping_add(setup.dv_dx.wrapping_mul(span_m1));
+                if (u_fp as u32) < (u_limit as u32)
+                    && (u_end as u32) < (u_limit as u32)
+                    && (v_fp as u32) < (v_limit as u32)
+                    && (v_end as u32) < (v_limit as u32)
+                {
+                    unsafe {
+                        raster_span_rgba4444_rgb565_inbounds(span_ptr, len, &step, u_fp, v_fp);
+                    }
+                } else {
+                    let dst = unsafe { core::slice::from_raw_parts_mut(span_ptr, len) };
+                    raster_span_rgba4444_rgb565_clamped(
+                        dst, words, width, tw_max, th_max, u_fp, v_fp, setup.du_dx, setup.dv_dx,
+                    );
+                }
+            }
+        }
+        return true;
+    }
 
     for _ in inp.min_y..inp.max_y {
         let (first, end) = setup.rows.next_span();

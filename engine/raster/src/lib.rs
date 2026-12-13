@@ -4686,9 +4686,83 @@ fn span_uv_in_bounds(
         && (v_end as u32) < (v_limit as u32)
 }
 
+/// Horizontal-row 2x2 block leaf span rasterizer for Xtensa (ESP32-S3) when a
+/// span stays on a single texture row (`ty0 == ty_end`): eliminates all `v_fp`
+/// arithmetic in the inner 2x2 loop while sampling 1 texel per 4 screen pixels.
+#[cfg(target_arch = "xtensa")]
+#[inline(never)]
+unsafe fn raster_span_rgba4444_rgb565_mag2x2_row_inbounds(
+    mut p0: *mut u16,
+    mut p1: *mut u16,
+    mut len: usize,
+    row_tex: *const u16,
+    mut u_fp: i32,
+    du_fp: i32,
+) {
+    if len == 0 {
+        return;
+    }
+    if ((p0 as usize) & 2) != 0 {
+        let px = unsafe { *row_tex.add(((u_fp as u32) >> 16) as usize) } as u32;
+        u_fp = u_fp.wrapping_add(du_fp);
+        if px >= 0x1000 {
+            unsafe {
+                shade_one_rgba4444_rgb565(p0, px);
+                shade_one_rgba4444_rgb565(p1, px);
+            }
+        }
+        unsafe {
+            p0 = p0.add(1);
+            p1 = p1.add(1);
+        }
+        len -= 1;
+    }
+    let pairs = len >> 1;
+    let mut p0_32 = p0.cast::<u32>();
+    let mut p1_32 = p1.cast::<u32>();
+    let du2 = du_fp.wrapping_shl(1);
+    for _ in 0..pairs {
+        let px = unsafe { *row_tex.add(((u_fp as u32) >> 16) as usize) } as u32;
+        u_fp = u_fp.wrapping_add(du2);
+        if px >= 0xf000 {
+            let c = pack_rgba4444_to_rgb565(px) as u32;
+            let pair = c | (c << 16);
+            unsafe {
+                *p0_32 = pair;
+                *p1_32 = pair;
+            }
+        } else if px >= 0x1000 {
+            let a4 = px >> 12;
+            let a5 = (a4 << 1) + (a4 >> 2);
+            let src = pack_rgba4444_to_rgb565(px);
+            let q0 = p0_32.cast::<u16>();
+            let q1 = p1_32.cast::<u16>();
+            unsafe {
+                *q0 = blend_rgb565_packed(*q0, src, a5);
+                *q0.add(1) = blend_rgb565_packed(*q0.add(1), src, a5);
+                *q1 = blend_rgb565_packed(*q1, src, a5);
+                *q1.add(1) = blend_rgb565_packed(*q1.add(1), src, a5);
+            }
+        }
+        unsafe {
+            p0_32 = p0_32.add(1);
+            p1_32 = p1_32.add(1);
+        }
+    }
+    if (len & 1) != 0 {
+        let px = unsafe { *row_tex.add(((u_fp as u32) >> 16) as usize) } as u32;
+        if px >= 0x1000 {
+            unsafe {
+                shade_one_rgba4444_rgb565(p0_32.cast::<u16>(), px);
+                shade_one_rgba4444_rgb565(p1_32.cast::<u16>(), px);
+            }
+        }
+    }
+}
+
 /// Magnified 2x2 block leaf span rasterizer for Xtensa (ESP32-S3) when a
-/// power-of-two `RGBA4444` texture is magnified >= ~1.8x in both axes: samples
-/// 1 texel per 2x2 screen pixel block (4x fewer PSRAM reads, 4-pixel
+/// power-of-two `RGBA4444` texture is magnified or near-1:1 in both axes:
+/// samples 1 texel per 2x2 screen pixel block (4x fewer PSRAM reads, 4-pixel
 /// transparent skip, 32-bit paired opaque stores on two rows at once).
 #[cfg(target_arch = "xtensa")]
 #[allow(clippy::too_many_arguments)]
@@ -4810,10 +4884,10 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
     if pow2_ok
         && mod_alpha >= 255
         && (row_stride & 1) == 0
-        && setup.du_dx.unsigned_abs() < 0x9000
-        && setup.dv_dx.unsigned_abs() < 0x4800
-        && setup.du_dy.unsigned_abs() < 0x4800
-        && setup.dv_dy.unsigned_abs() < 0x9000
+        && setup.du_dx.unsigned_abs() < 0x1_1000
+        && setup.dv_dx.unsigned_abs() < 0x8800
+        && setup.du_dy.unsigned_abs() < 0x8800
+        && setup.dv_dy.unsigned_abs() < 0x1_1000
     {
         let mut y = inp.min_y;
         while y + 1 < inp.max_y {
@@ -4848,15 +4922,28 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
                     && (v_mid as u32) < (v_limit as u32)
                     && (v_mid_end as u32) < (v_limit as u32)
                 {
+                    let ty0 = (v_mid as u32) >> 16;
+                    let ty_end = (v_mid_end as u32) >> 16;
                     unsafe {
-                        raster_span_rgba4444_rgb565_mag2x2_inbounds(
-                            cur0.add(mid_first as usize),
-                            cur1.add(mid_first as usize),
-                            mid_len,
-                            &step,
-                            u_mid,
-                            v_mid,
-                        );
+                        if ty0 == ty_end {
+                            raster_span_rgba4444_rgb565_mag2x2_row_inbounds(
+                                cur0.add(mid_first as usize),
+                                cur1.add(mid_first as usize),
+                                mid_len,
+                                tex_ptr.add((ty0 << w_shift) as usize),
+                                u_mid,
+                                setup.du_dx,
+                            );
+                        } else {
+                            raster_span_rgba4444_rgb565_mag2x2_inbounds(
+                                cur0.add(mid_first as usize),
+                                cur1.add(mid_first as usize),
+                                mid_len,
+                                &step,
+                                u_mid,
+                                v_mid,
+                            );
+                        }
                     }
                     // Keep triangle silhouette edges sharp at full 1x1 resolution
                     let edges = [

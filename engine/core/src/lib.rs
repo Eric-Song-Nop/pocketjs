@@ -1788,20 +1788,39 @@ impl Ui {
         }
         let vert_slice = &data[8..8 + vert_bytes];
         let idx_slice = &data[8 + vert_bytes..expected_len];
-        // Validate every index and vertex coordinate before mutating the node.
-        for chunk in idx_slice.chunks_exact(2) {
-            let idx = u16::from_le_bytes([chunk[0], chunk[1]]) as usize;
-            if idx >= vcount {
+        // Validate vertex finiteness via integer exponent mask (no FPU needed on MCU).
+        for chunk in vert_slice.chunks_exact(4) {
+            let bits = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            if (bits & 0x7f80_0000) == 0x7f80_0000 {
                 return;
             }
         }
-        for chunk in vert_slice.chunks_exact(16) {
-            let x = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            let y = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-            let u = f32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
-            let v = f32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
-            if !x.is_finite() || !y.is_finite() || !u.is_finite() || !v.is_finite() {
-                return;
+        // Fast path: if the node already has a mesh with identical index bytes
+        // and the vertex count has not shrunk, skip both index validation and copy.
+        let reuse_indices = self.tree.slots[slot as usize]
+            .mesh
+            .as_ref()
+            .is_some_and(|m| {
+                #[cfg(target_endian = "little")]
+                {
+                    if m.indices.len() == icount && vcount >= m.vertices.len() {
+                        let existing_bytes = unsafe {
+                            core::slice::from_raw_parts(
+                                m.indices.as_ptr().cast::<u8>(),
+                                m.indices.len() * 2,
+                            )
+                        };
+                        return existing_bytes == idx_slice;
+                    }
+                }
+                false
+            });
+        if !reuse_indices {
+            for chunk in idx_slice.chunks_exact(2) {
+                let idx = u16::from_le_bytes([chunk[0], chunk[1]]) as usize;
+                if idx >= vcount {
+                    return;
+                }
             }
         }
         let node = &mut self.tree.slots[slot as usize];
@@ -1825,10 +1844,12 @@ impl Ui {
                 v: f32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]),
             });
         }
-        mesh.indices.clear();
-        mesh.indices.reserve(icount.saturating_sub(mesh.indices.capacity()));
-        for chunk in idx_slice.chunks_exact(2) {
-            mesh.indices.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        if !reuse_indices {
+            mesh.indices.clear();
+            mesh.indices.reserve(icount.saturating_sub(mesh.indices.capacity()));
+            for chunk in idx_slice.chunks_exact(2) {
+                mesh.indices.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+            }
         }
     }
 

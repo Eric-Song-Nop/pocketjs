@@ -4846,6 +4846,44 @@ unsafe fn raster_span_rgba4444_rgb565_mag2x2_inbounds(
     }
 }
 
+/// Left/right horizontal inset (in pixels) for the 466x466 round AMOLED bezel
+/// (M5Stack StopWatch, center 232.5, safety radius 234 px so every visible pixel
+/// on the physical R=233 circle retains >=1 px overdraw margin while skipping
+/// ~20% of physically invisible off-circle corner pixels).
+#[cfg(target_arch = "xtensa")]
+const ROUND_466_INSET: [u8; 233] = {
+    let mut lut = [0u8; 233];
+    let mut y = 0usize;
+    while y < 233 {
+        let dy2 = (465 - 2 * y) as u32;
+        let rem = 468u32 * 468u32 - dy2 * dy2;
+        let mut s = 0u32;
+        while s * s < rem {
+            s += 1;
+        }
+        let half = (s + 1) >> 1;
+        lut[y] = if half >= 233 { 0 } else { (233 - half) as u8 };
+        y += 1;
+    }
+    lut
+};
+
+#[cfg(target_arch = "xtensa")]
+#[inline(always)]
+fn round_466_clip_span(y: i32, min_x: i32, first: i32, end: i32) -> (i32, i32) {
+    if (y as u32) >= 466 {
+        return (0, 0);
+    }
+    let sym_y = if y < 233 { y as usize } else { (465 - y) as usize };
+    let inset = ROUND_466_INSET[sym_y] as i32;
+    if inset == 0 {
+        return (first, end);
+    }
+    let c0 = inset - min_x;
+    let c1 = (466 - inset) - min_x;
+    (first.max(c0), end.min(c1))
+}
+
 /// Pure-integer 16.16 fixed-point affine UV scanline stepper for `RGBA4444` ->
 /// `RGB565` on 32-bit MCU targets (`xtensa` / `riscv32` / `arm`): zero floats,
 /// zero `i64` arithmetic, and zero per-row bounds checks in the scanline loop.
@@ -4879,6 +4917,8 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
         dv_fp: setup.dv_dx,
         w_shift,
     };
+    #[cfg(target_arch = "xtensa")]
+    let round_466 = stride == 466;
 
     #[cfg(target_arch = "xtensa")]
     if pow2_ok
@@ -4891,8 +4931,12 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
     {
         let mut y = inp.min_y;
         while y + 1 < inp.max_y {
-            let (first0, end0) = setup.rows.next_span();
-            let (first1, end1) = setup.rows.next_span();
+            let (mut first0, mut end0) = setup.rows.next_span();
+            let (mut first1, mut end1) = setup.rows.next_span();
+            if round_466 {
+                (first0, end0) = round_466_clip_span(y, inp.min_x, first0, end0);
+                (first1, end1) = round_466_clip_span(y + 1, inp.min_x, first1, end1);
+            }
             let cur0 = row_ptr;
             let cur1 = unsafe { row_ptr.add(row_stride) };
             row_ptr = unsafe { row_ptr.add(row_stride * 2) };
@@ -4903,6 +4947,9 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
             setup.u_row = u_row1.wrapping_add(setup.du_dy);
             setup.v_row = v_row1.wrapping_add(setup.dv_dy);
             y += 2;
+            if first0 >= end0 && first1 >= end1 {
+                continue;
+            }
 
             let mid_first = first0.max(first1);
             let mid_end = end0.min(end1);
@@ -5026,7 +5073,10 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
             }
         }
         if y < inp.max_y {
-            let (first, end) = setup.rows.next_span();
+            let (mut first, mut end) = setup.rows.next_span();
+            if round_466 {
+                (first, end) = round_466_clip_span(y, inp.min_x, first, end);
+            }
             if first < end {
                 let len = (end - first) as usize;
                 let span_ptr = unsafe { row_ptr.add(first as usize) };
@@ -5054,8 +5104,14 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
         return true;
     }
 
-    for _ in inp.min_y..inp.max_y {
-        let (first, end) = setup.rows.next_span();
+    for y in inp.min_y..inp.max_y {
+        #[allow(unused_mut)]
+        let (mut first, mut end) = setup.rows.next_span();
+        #[cfg(target_arch = "xtensa")]
+        if round_466 {
+            (first, end) = round_466_clip_span(y, inp.min_x, first, end);
+        }
+        let _ = y;
         let cur_row = row_ptr;
         row_ptr = unsafe { row_ptr.add(row_stride) };
         let u_row = setup.u_row;

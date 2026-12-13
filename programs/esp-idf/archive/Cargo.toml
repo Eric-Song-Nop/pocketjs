@@ -13,9 +13,11 @@ crate-type = ["rlib", "staticlib"]
 [dependencies]
 pocket-archive = { workspace = true, features = ["software-renderer"] }
 pocket-drivers = { workspace = true, default-features = true }
+pocket-raster = { workspace = true, default-features = true }
 pocket-runtime = { workspace = true, default-features = true }
 pocket-render-esp-ppa = { workspace = true, default-features = true, features = ["cabi"] }
 pocket-package = { workspace = true }
+pocket-spec = { workspace = true, default-features = true }
 pocket-guest-oxide = { workspace = true, optional = true }
 oxide-core = { git = "https://github.com/pocket-nexus/quickjs-oxide.git", branch = "feat/perceus-ui", package = "quickjs-oxide-core", default-features = false, optional = true }
 [features]
@@ -23,5 +25,3 @@ default = ["std"]
 std = ["pocket-archive/std"]
 guest-oxide = ["dep:pocket-guest-oxide", "dep:oxide-core"]
 guest-oxide-stats = ["guest-oxide", "pocket-guest-oxide/perceus-stats"]
-[dev-dependencies]
-pocket-spec = { workspace = true }

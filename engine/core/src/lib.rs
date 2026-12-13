@@ -95,7 +95,7 @@ pub struct Texture {
     /// CLUT (PSM_T8 only): exactly TEX_PALETTE_BYTES bytes (256 x u32 ABGR)
     /// in a 16-byte-aligned backing like `data`, so the PSP GE can point
     /// sceGuClutLoad at it directly. None for 4444/8888.
-    palette: Option<Vec<u128>>,
+    pub(crate) palette: Option<TexturePalette>,
     /// Sample with bilinear filtering (spec::img::FLAG_LINEAR). Pure sampling
     /// hint for backends — the pixel bytes are identical either way.
     pub linear: bool,
@@ -106,6 +106,54 @@ pub struct Texture {
     /// every other texture.
     revision: u64,
 }
+
+/// 16-byte-aligned 1024-byte CLUT (256 x u32 ABGR), either heap-owned or
+/// shared in static read-only storage (`WHITE_ALPHA_PALETTE`).
+pub(crate) enum TexturePalette {
+    Owned(Vec<u128>),
+    Static(&'static [u128; TEX_PALETTE_BYTES / 16]),
+}
+
+impl TexturePalette {
+    #[inline]
+    fn as_ptr(&self) -> *const u8 {
+        match self {
+            Self::Owned(vec) => vec.as_ptr() as *const u8,
+            Self::Static(arr) => arr.as_ptr() as *const u8,
+        }
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut u8 {
+        if let Self::Static(arr) = *self {
+            *self = Self::Owned(arr.to_vec());
+        }
+        match self {
+            Self::Owned(vec) => vec.as_mut_ptr() as *mut u8,
+            Self::Static(_) => unreachable!(),
+        }
+    }
+}
+
+const fn build_white_alpha_palette() -> [u128; TEX_PALETTE_BYTES / 16] {
+    let mut chunks = [0u128; TEX_PALETTE_BYTES / 16];
+    let mut k = 0;
+    while k < chunks.len() {
+        let base = (k * 4) as u8;
+        chunks[k] = u128::from_ne_bytes([
+            255, 255, 255, base,
+            255, 255, 255, base + 1,
+            255, 255, 255, base + 2,
+            255, 255, 255, base + 3,
+        ]);
+        k += 1;
+    }
+    chunks
+}
+
+/// Shared 16-byte-aligned white-RGB identity-alpha CLUT in static read-only
+/// memory, reused by glyph pages, corner discs and border masks without
+/// per-texture heap allocations.
+pub(crate) static WHITE_ALPHA_PALETTE: [u128; TEX_PALETTE_BYTES / 16] = build_white_alpha_palette();
 
 /// Where a package texture's pixels come from: the pak's storage, which the
 /// Ui keeps alive, and the raw pixel stream's position in it.
@@ -176,10 +224,9 @@ impl Texture {
 
     /// The 1024-byte CLUT (256 x u32 ABGR); Some only when psm == PSM_T8.
     pub fn palette(&self) -> Option<&[u8]> {
-        // Safe: the palette Vec<u128> is always TEX_PALETTE_BYTES/16 chunks
-        // (constructed only by try_copy_aligned(_, TEX_PALETTE_BYTES)).
+        // Safe: TexturePalette holds TEX_PALETTE_BYTES/16 16-byte chunks.
         self.palette.as_ref().map(|p| unsafe {
-            core::slice::from_raw_parts(p.as_ptr() as *const u8, TEX_PALETTE_BYTES)
+            core::slice::from_raw_parts(p.as_ptr(), TEX_PALETTE_BYTES)
         })
     }
 
@@ -1180,7 +1227,7 @@ impl Ui {
             let Some(palette) = try_copy_aligned(data, TEX_PALETTE_BYTES) else {
                 return -1;
             };
-            (Some(palette), &data[TEX_PALETTE_BYTES..])
+            (Some(TexturePalette::Owned(palette)), &data[TEX_PALETTE_BYTES..])
         } else {
             (None, data)
         };
@@ -1268,7 +1315,10 @@ impl Ui {
                 let Some(palette) = try_copy_aligned(data, TEX_PALETTE_BYTES) else {
                     return -1;
                 };
-                (Some(palette), stream.start + TEX_PALETTE_BYTES..stream.end)
+                (
+                    Some(TexturePalette::Owned(palette)),
+                    stream.start + TEX_PALETTE_BYTES..stream.end,
+                )
             } else {
                 if data.len() < byte_len {
                     return -1;
@@ -1335,8 +1385,9 @@ impl Ui {
             .map(Texture::is_resident)
     }
 
-    /// At the start of a draw: release package textures beyond the budget
-    /// that the previous draw did not record and no submission pins.
+    /// At the start of a draw: release package textures and cached procedural
+    /// masks beyond the budget that the previous draw did not record and no
+    /// submission pins.
     fn evict_textures(&mut self) {
         let last_draw = self.texture_draw_frame as u32;
         self.texture_draw_frame = self.frame;
@@ -1345,7 +1396,7 @@ impl Ui {
         }
         let now = self.frame as u32;
         let mut resident = 0usize;
-        let mut candidates: Vec<(u32, usize)> = Vec::new();
+        let mut candidates: Vec<(u32, usize, bool)> = Vec::new();
         for (index, slot) in self.textures.iter().enumerate() {
             let Some(tex) = slot.tex.as_ref() else {
                 continue;
@@ -1356,22 +1407,47 @@ impl Ui {
             resident += tex.byte_len;
             let used = tex.used.get();
             if slot.fence == 0 && used != last_draw {
-                candidates.push((now.wrapping_sub(used), index));
+                candidates.push((now.wrapping_sub(used), index, false));
             }
         }
+        self.paint_cache.collect_evictable_masks(
+            &self.textures,
+            last_draw,
+            now,
+            &mut resident,
+            &mut candidates,
+        );
         if resident <= self.texture_budget {
             return;
         }
-        candidates.sort_unstable_by(|a, b| b.cmp(a));
-        for (_, index) in candidates {
+        candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        let mut vacated_mask = false;
+        for (_, index, is_mask) in candidates {
             if resident <= self.texture_budget {
                 break;
             }
-            if let Some(tex) = self.textures[index].tex.as_mut() {
+            if is_mask {
+                let bytes = self.textures[index]
+                    .tex
+                    .as_ref()
+                    .map_or(0, |tex| tex.byte_len);
+                if bytes > 0 {
+                    let slot = &mut self.textures[index];
+                    slot.vacate();
+                    slot.gen = ((slot.gen as u32 + 1) & TEX_GEN_MASK) as u16;
+                    self.tex_free.push(index as u32);
+                    resident = resident.saturating_sub(bytes);
+                    vacated_mask = true;
+                }
+            } else if let Some(tex) = self.textures[index].tex.as_mut() {
                 if tex.release() {
-                    resident -= tex.byte_len;
+                    resident = resident.saturating_sub(tex.byte_len);
                 }
             }
+        }
+        if vacated_mask {
+            self.paint_cache.prune_dead_masks(&self.textures);
+            self.bump_raster_revision();
         }
     }
 
@@ -1455,7 +1531,10 @@ impl Ui {
                 data: core::cell::OnceCell::from(alloc::vec![0u128; tex.byte_len.div_ceil(16)]),
                 source: None,
                 used: core::cell::Cell::new(0),
-                palette: Some(alloc::vec![0u128; TEX_PALETTE_BYTES / 16]),
+                palette: Some(TexturePalette::Owned(alloc::vec![
+                    0u128;
+                    TEX_PALETTE_BYTES / 16
+                ])),
                 byte_len: tex.byte_len,
                 w: tex.w,
                 h: tex.h,
@@ -1473,12 +1552,9 @@ impl Ui {
         let Some(pal) = tex.palette.as_mut() else {
             return false;
         };
+        let pal_ptr = pal.as_mut_ptr();
         unsafe {
-            core::ptr::copy_nonoverlapping(
-                palette.as_ptr(),
-                pal.as_mut_ptr() as *mut u8,
-                TEX_PALETTE_BYTES,
-            );
+            core::ptr::copy_nonoverlapping(palette.as_ptr(), pal_ptr, TEX_PALETTE_BYTES);
             core::ptr::copy_nonoverlapping(pixels.as_ptr(), data, tex.byte_len);
         }
         tex.revision = tex.revision.wrapping_add(1);
@@ -1605,7 +1681,11 @@ impl Ui {
             .iter()
             .flat_map(|slot| &slot.retained)
             .map(|(_, texture)| {
-                texture.byte_len + texture.palette.as_ref().map_or(0, |_| TEX_PALETTE_BYTES)
+                let pal_bytes = match texture.palette.as_ref() {
+                    Some(TexturePalette::Owned(_)) => TEX_PALETTE_BYTES,
+                    Some(TexturePalette::Static(_)) | None => 0,
+                };
+                texture.byte_len + pal_bytes
             })
             .sum()
     }
@@ -1624,6 +1704,7 @@ impl Ui {
         if node.node_type == spec::NodeType::Image as u8 {
             node.tex = if tex < 0 { -1 } else { tex };
             node.sprite_frames = 0; // set_image reverts a sprite to a static image
+            node.mesh = None;
         }
     }
 
@@ -1645,6 +1726,7 @@ impl Ui {
         if node.node_type != spec::NodeType::Image as u8 {
             return;
         }
+        node.mesh = None;
         if frames == 0 || atlas < 0 {
             node.sprite_frames = 0;
             node.tex = -1;
@@ -1655,6 +1737,99 @@ impl Ui {
         node.sprite_cols = cols.clamp(1, u16::MAX as u32) as u16;
         node.sprite_step = step.clamp(1, u16::MAX as u32) as u16;
         node.sprite_start = frame;
+    }
+
+    /// Bind or update an indexed 2D textured triangle mesh on a view or image
+    /// node (`spec::OP::setMesh`).
+    ///
+    /// Binary wire layout (little-endian):
+    /// - Header (8 B): `vertex_count: u16`, `index_count: u16`, `flags: u32`
+    /// - Vertices (`vertex_count * 16` B): `[x: f32, y: f32, u: f32, v: f32]`
+    ///   in node-local logical pixels and normalized texture UVs
+    /// - Indices (`index_count * 2` B): `u16` triangle indices (`index_count % 3 == 0`)
+    ///
+    /// `tex < 0` or empty `data` clears the node's mesh. Stale node/texture
+    /// handles or malformed buffers are ignored without mutating existing state.
+    pub fn set_mesh(&mut self, id: i32, tex: i32, data: &[u8]) {
+        let Some(slot) = self.tree.resolve(id) else {
+            return;
+        };
+        if self.tree.slots[slot as usize].node_type == spec::NodeType::Text as u8 {
+            return;
+        }
+        if tex < 0 || data.is_empty() {
+            self.tree.slots[slot as usize].mesh = None;
+            return;
+        }
+        if tex_resolve(&self.textures, tex).is_none() {
+            return;
+        }
+        if data.len() < 8 {
+            return;
+        }
+        let vcount = u16::from_le_bytes([data[0], data[1]]) as usize;
+        let icount = u16::from_le_bytes([data[2], data[3]]) as usize;
+        let flags = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+        if vcount == 0 || icount == 0 {
+            self.tree.slots[slot as usize].mesh = None;
+            return;
+        }
+        if icount % 3 != 0
+            || vcount > tree::MAX_MESH_VERTICES
+            || icount > tree::MAX_MESH_INDICES
+        {
+            return;
+        }
+        let vert_bytes = vcount * 16;
+        let idx_bytes = icount * 2;
+        let expected_len = 8 + vert_bytes + idx_bytes;
+        if data.len() != expected_len {
+            return;
+        }
+        let vert_slice = &data[8..8 + vert_bytes];
+        let idx_slice = &data[8 + vert_bytes..expected_len];
+        // Validate every index and vertex coordinate before mutating the node.
+        for chunk in idx_slice.chunks_exact(2) {
+            let idx = u16::from_le_bytes([chunk[0], chunk[1]]) as usize;
+            if idx >= vcount {
+                return;
+            }
+        }
+        for chunk in vert_slice.chunks_exact(16) {
+            let x = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let y = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            let u = f32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+            let v = f32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]);
+            if !x.is_finite() || !y.is_finite() || !u.is_finite() || !v.is_finite() {
+                return;
+            }
+        }
+        let node = &mut self.tree.slots[slot as usize];
+        let mesh = node.mesh.get_or_insert_with(|| {
+            alloc::boxed::Box::new(tree::NodeMesh {
+                tex,
+                flags,
+                vertices: Vec::with_capacity(vcount),
+                indices: Vec::with_capacity(icount),
+            })
+        });
+        mesh.tex = tex;
+        mesh.flags = flags;
+        mesh.vertices.clear();
+        mesh.vertices.reserve(vcount.saturating_sub(mesh.vertices.capacity()));
+        for chunk in vert_slice.chunks_exact(16) {
+            mesh.vertices.push(tree::MeshVertex {
+                x: f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                y: f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+                u: f32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]),
+                v: f32::from_le_bytes([chunk[12], chunk[13], chunk[14], chunk[15]]),
+            });
+        }
+        mesh.indices.clear();
+        mesh.indices.reserve(icount.saturating_sub(mesh.indices.capacity()));
+        for chunk in idx_slice.chunks_exact(2) {
+            mesh.indices.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
     }
 
     /// Parse a styles.bin blob (spec.ts STYLE TABLE format). Replaces the

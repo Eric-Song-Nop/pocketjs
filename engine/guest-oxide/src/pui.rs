@@ -1011,11 +1011,16 @@ pub fn drive_pui_frame(
     pui.counters.active_frames += 1;
     slot.borrow_mut().destroy_burst_count = 0;
 
-    // Snapshot live GC-managed counts before this active tick so we only mark
-    // `gc_dirty` when actual non-Perceus heap allocations accrue.
-    let before_rep = rt.memory_report();
-    let before_live_objs = before_rep.objects.live;
-    let before_live_strs = before_rep.strings.live;
+    // Snapshot live GC-managed counts before this active tick ONLY when manual GC
+    // is enabled and `gc_dirty` is not already latched; once latched, scanning the
+    // full heap arena twice per frame is redundant (~2 ms/frame on ESP32-S3).
+    let track_gc_dirty = manual_gc && !pui.gc_dirty;
+    let (before_live_objs, before_live_strs) = if track_gc_dirty {
+        let before_rep = rt.memory_report();
+        (before_rep.objects.live, before_rep.strings.live)
+    } else {
+        (0, 0)
+    };
 
     // Deliver any active hardware streams (`m5.imu.samples`, `m5.power.status`)
     // before `app.pre` drains stream events.
@@ -1188,9 +1193,11 @@ pub fn drive_pui_frame(
         .map_err(|t| format!("microtask job threw: {}", format_throw(rt, t)))?;
 
     // Track whether non-Perceus heap allocations accrued this tick.
-    let after_rep = rt.memory_report();
-    if after_rep.objects.live > before_live_objs || after_rep.strings.live > before_live_strs {
-        pui.gc_dirty = true;
+    if track_gc_dirty {
+        let after_rep = rt.memory_report();
+        if after_rep.objects.live > before_live_objs || after_rep.strings.live > before_live_strs {
+            pui.gc_dirty = true;
+        }
     }
 
     // Manual GC at page transitions (`implementation.md` §8.2 & §10).

@@ -296,6 +296,19 @@ export const OP = {
   layoutOf: 63, //        (id) -> bytes: the node's rounded layout box as four
   //                      LE f32 (x, y relative to the parent, w, h) after
   //                      settling pending layout; empty for a missing node.
+  // -- textured 2D triangle mesh (generic primitive over DRAW_OP.texTri) ----
+  setMesh: 64, //         (id, texHandle, data: bytes) — bind an indexed 2D
+  //                      textured triangle mesh to a view or image node.
+  //                      Binary layout (LE):
+  //                        header (8 B): u16 vertexCount, u16 indexCount,
+  //                                      u32 flags (0)
+  //                        vertices (vertexCount * 16 B):
+  //                                      [f32 x, f32 y, f32 u, f32 v]
+  //                                      where (x, y) is node-local logical px
+  //                                      and (u, v) is normalized texture UV.
+  //                        indices (indexCount * 2 B): u16 triangle indices
+  //                                      (indexCount % 3 == 0, each < vertexCount).
+  //                      texHandle < 0 or empty data clears the mesh.
 } as const;
 
 // ---------------------------------------------------------------------------

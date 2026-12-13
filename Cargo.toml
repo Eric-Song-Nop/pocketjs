@@ -292,6 +292,14 @@ opt-level = "s"
 [profile.release]
 lto = "thin"
 
+[profile.release.package."pocket-raster"]
+codegen-units = 1
+opt-level = 3
+
+[profile.release.package."pocket-render-esp-ppa"]
+codegen-units = 1
+opt-level = 3
+
 [profile.release.package."pocket-idf-runtime"]
 codegen-units = 1
 opt-level = 3

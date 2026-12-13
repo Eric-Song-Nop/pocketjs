@@ -18,7 +18,7 @@ use pocket_drivers::{
 };
 use pocket_raster::{
     blend_rgb565_pixel, coverage_index, lerp_color, linear_sample_coordinates, pack_rgb565,
-    render_operation, texel, LinearSample, OperationResources,
+    render_operation, render_tex_tri_batch, texel, LinearSample, OperationResources,
 };
 use pocket_render::glyph_pages::composite_mask;
 use pocket_render::{logical_rect, wh, word_len, xy, Operation, MAX_CLIP_DEPTH};
@@ -425,7 +425,13 @@ impl Painter {
             return Err(RenderError::InvalidFrame);
         }
         let viewport = Clip::new(0, 0, vw as i32, vh as i32);
-        pocket_render::validate(words, viewport).map_err(|_| RenderError::InvalidFrame)?;
+        // Every strip of a frame, on either lane, sees the same immutable drawlist:
+        // validate and index it once per frame instead of re-validating on every strip.
+        let key = (words.len(), words_signature(words));
+        let list_changed = self.spans_key != Some(key);
+        if list_changed {
+            pocket_render::validate(words, viewport).map_err(|_| RenderError::InvalidFrame)?;
+        }
         // A no-draw operation applies raster's checked surface/viewport bounds.
         let noop = Operation {
             opcode: spec::draw_op::SCISSOR_POP,
@@ -488,10 +494,7 @@ impl Painter {
         if draw_clip.is_empty() || physical.is_empty() {
             return Ok(stats);
         }
-        // Every strip of a frame, on either lane, sees the same list: its
-        // length and word hash key the index.
-        let key = (words.len(), words_signature(words));
-        if self.spans_key != Some(key) {
+        if list_changed {
             self.spans_valid = self.index_ops(resources, words);
             self.spans_key = Some(key);
         }
@@ -773,10 +776,41 @@ impl Painter {
                     }
                 }
                 spec::draw_op::TEX_TRI => {
-                    if triangle_bounds([op[2], op[5], op[8]], clip).is_empty() {
+                    // Batch consecutive TEX_TRI ops sharing the same texture handle so
+                    // Geometry, SurfaceTarget, and C FFI texture lookup run once per mesh
+                    // layer instead of once per triangle per strip.
+                    let tex_handle = op[1];
+                    let mut batch = [0usize; 64];
+                    let mut batch_len = 0usize;
+                    let mut j = i;
+                    while j + 12 <= words.len()
+                        && words[j] == spec::draw_op::TEX_TRI
+                        && words[j + 1] == tex_handle
+                        && batch_len < batch.len()
+                    {
+                        if !triangle_bounds([words[j + 2], words[j + 5], words[j + 8]], clip)
+                            .is_empty()
+                        {
+                            batch[batch_len] = j;
+                            batch_len += 1;
+                        }
+                        j += 12;
+                    }
+                    advance = j - i;
+                    if batch_len == 0 {
                         Ok(())
                     } else {
-                        self.software(resources, op, clip, target, stats)
+                        render_tex_tri_batch(
+                            resources,
+                            words,
+                            &batch[..batch_len],
+                            clip,
+                            target,
+                            scale,
+                        )?;
+                        stats.software_ops += batch_len as u32;
+                        stats.software_words += (batch_len * 12) as u32;
+                        Ok(())
                     }
                 }
                 spec::draw_op::TEXT_RUN => self.software(resources, op, clip, target, stats),
@@ -809,8 +843,7 @@ impl Painter {
             words: op,
             clip,
         };
-        let cached = OperationResources::new(resources, &operation, self.config.scale)?;
-        software_operation(&cached, &operation, target, self.config.scale, stats)
+        software_operation(resources, &operation, target, self.config.scale, stats)
     }
 
     /// Fill or blend one logical rectangle: opaque fills take the PPA from

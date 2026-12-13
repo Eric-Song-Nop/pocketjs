@@ -116,6 +116,8 @@ export interface HostOps {
   /** The node's settled layout box (spec op 63): four LE f32, x and y
    *  relative to the parent, w, h; empty for a missing node. Cold path. */
   layoutOf?(id: number): ArrayBuffer | Uint8Array;
+  /** Bind or update a 2D textured triangle mesh on a view/image node (spec op 64). */
+  setMesh?(id: number, texHandle: number, data: Uint8Array | ArrayBuffer): void;
   /** Auxiliary-surface twins (spec ops 45–46). Present with
    * display.auxiliary; coordinates belong to its logical viewport. */
   hitTestAuxiliary?(x: number, y: number): number;

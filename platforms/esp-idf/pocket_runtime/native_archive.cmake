@@ -72,7 +72,7 @@ function(pocketjs_link_native component_dir crate archive override)
         endif()
         if(_oxide_core_override)
             list(APPEND cargo_patch_args "--config"
-                "patch.\"https://github.com/pocket-nexus/quickjs-oxide.git\".quickjs-oxide-core.path=\"${_oxide_core_override}\"")
+                "patch.\"https://github.com/Eric-Song-Nop/quickjs-oxide.git\".quickjs-oxide-core.path=\"${_oxide_core_override}\"")
             set(cargo_lock_arg)
         endif()
         add_custom_command(OUTPUT "${native_archive}"

@@ -19,7 +19,7 @@ pocket-render-esp-ppa = { workspace = true, default-features = true, features = 
 pocket-package = { workspace = true }
 pocket-spec = { workspace = true, default-features = true }
 pocket-guest-oxide = { workspace = true, optional = true }
-oxide-core = { git = "https://github.com/pocket-nexus/quickjs-oxide.git", branch = "feat/perceus-ui", package = "quickjs-oxide-core", default-features = false, optional = true }
+oxide-core = { git = "https://github.com/Eric-Song-Nop/quickjs-oxide.git", branch = "feat/pocket-chara", package = "quickjs-oxide-core", default-features = false, optional = true }
 [features]
 default = ["std"]
 std = ["pocket-archive/std"]

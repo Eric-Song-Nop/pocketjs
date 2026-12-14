@@ -15,7 +15,7 @@ cmd = [a.cargo, "metadata"]
 if a.oxide_core_path:
     cmd += [
         "--config",
-        f'patch."https://github.com/pocket-nexus/quickjs-oxide.git".quickjs-oxide-core.path="{a.oxide_core_path}"',
+        f'patch."https://github.com/Eric-Song-Nop/quickjs-oxide.git".quickjs-oxide-core.path="{a.oxide_core_path}"',
     ]
 else:
     cmd.append("--locked")

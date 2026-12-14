@@ -13,10 +13,11 @@ use super::scene::{
     STRIP_ROWS,
 };
 use super::{
-    aligned_words, aligned_words_mut, bgr565_to_rgb565, blend_coverage_rgba_span,
+    aligned_words_mut, bgr565_to_rgb565, blend_coverage_rgba_span,
     blend_coverage_rgb565_bytes, blend_coverage_rgb565_words, blend_rgb565_fill_words_le,
     blend_rgb565_lut_bytes, blend_rgb565_lut_words, blend_rgb565_pixel, blend_rgb565_span_words_le,
-    blend_rgba_fill_span, blend_rgba_span_colors, blit_psm5650_to_rgba_span,
+    blend_rgba_fill_span, blend_rgba_span_colors, blit_psm5650_to_rgb565_native,
+    blit_psm5650_to_rgba_span,
     blit_psm8888_to_rgb565_bytes, blit_psm8888_to_rgb565_words, blit_psm8888_to_rgba_span,
     channels, fill_opaque_rgb565_bytes, fill_opaque_span, pack_rgb565, render_record,
     render_rect_batch, Clip, RenderTarget, Rgb565BlendLut, Rgb565Target, RgbaTarget,
@@ -630,7 +631,7 @@ fn render_banded_micro_strips<'a, R: RenderResources + ?Sized>(
                     for &draw in overflow.iter().rev() {
                         if let Some(sub) = draw.clipped_rows(y as u16, y1 as u16) {
                             draw_indexed_op_stack(
-                                resources, words, scene, sub, tgt, width, scale, scale_i,
+                                resources, words, scene, sub, None, tgt, width, scale, scale_i,
                             )?;
                         }
                     }
@@ -651,7 +652,7 @@ fn render_banded_micro_strips<'a, R: RenderResources + ?Sized>(
                                 draw_op::TEX_QUAD | draw_op::TEX_TRI | draw_op::GLYPH_RUN
                             ) {
                                 draw_indexed_op_stack(
-                                    resources, words, scene, sub, tgt, width, scale, scale_i,
+                                    resources, words, scene, sub, None, tgt, width, scale, scale_i,
                                 )?;
                             } else {
                                 execute_strip_draw(
@@ -1076,12 +1077,13 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                 stride,
                 true,
                 root,
-                |target, draw| {
+                |target, draw, clear_occ| {
                     draw_indexed_op_stack(
                         resources,
                         words,
                         scene,
                         draw,
+                        clear_occ,
                         target,
                         stride,
                         scale,
@@ -1105,7 +1107,7 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
             stride,
             true,
             root,
-            |target, draw| {
+            |target, draw, clear_occ| {
                 let op_idx = draw.op_index;
                 let indexed = scene.op(op_idx as usize);
                 let at = indexed.start();
@@ -1118,6 +1120,9 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                     for slot in &stack_cache[..stack_cache_len] {
                         if let Some((k, op_res)) = slot {
                             if *k == op_idx {
+                                maybe_clear_before_tex_quad(
+                                    target, stride, clear_occ, opcode, words, at, op_res,
+                                );
                                 execute_strip_draw(
                                     op_res, words, at, rect_count, draw, target, stride, scale_i,
                                 );
@@ -1127,6 +1132,9 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                     }
                     for (k, op_res) in &overflow_cache {
                         if *k == op_idx {
+                            maybe_clear_before_tex_quad(
+                                target, stride, clear_occ, opcode, words, at, op_res,
+                            );
                             execute_strip_draw(
                                 op_res, words, at, rect_count, draw, target, stride, scale_i,
                             );
@@ -1141,6 +1149,9 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                         clip: geometry.viewport,
                     };
                     let op_res = OperationResources::new(resources, &op, scale)?;
+                    maybe_clear_before_tex_quad(
+                        target, stride, clear_occ, opcode, words, at, &op_res,
+                    );
                     execute_strip_draw(
                         &op_res, words, at, rect_count, draw, target, stride, scale_i,
                     );
@@ -1151,6 +1162,11 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
                         overflow_cache.push((op_idx, op_res));
                     }
                 } else {
+                    if let Some(occ) = clear_occ {
+                        occ.for_each_uncovered(|y, x0, x1| {
+                            target.clear_span((y * stride + x0) as usize, (x1 - x0) as usize);
+                        });
+                    }
                     execute_strip_draw(
                         resources, words, at, rect_count, draw, target, stride, scale_i,
                     );
@@ -1162,6 +1178,30 @@ fn render_indexed_roots_typed<'a, R: RenderResources + ?Sized, T: RenderTarget>(
     Ok(())
 }
 
+#[inline]
+fn maybe_clear_before_tex_quad<R: RenderResources + ?Sized, T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    clear_occ: Option<&RowOcclusion>,
+    opcode: u32,
+    words: &[u32],
+    at: usize,
+    op_res: &OperationResources<'_, R>,
+) {
+    let Some(occ) = clear_occ else {
+        return;
+    };
+    let opaque_base = opcode == draw_op::TEX_QUAD
+        && at + 8 < words.len()
+        && (words[at + 8] >> 24) == 0xff
+        && op_res.is_opaque_5650();
+    if !opaque_base {
+        occ.for_each_uncovered(|y, x0, x1| {
+            target.clear_span((y * stride + x0) as usize, (x1 - x0) as usize);
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn draw_indexed_op_stack<R: RenderResources + ?Sized, T: RenderTarget>(
@@ -1169,6 +1209,7 @@ fn draw_indexed_op_stack<R: RenderResources + ?Sized, T: RenderTarget>(
     words: &[u32],
     scene: &SceneIndex,
     draw: StripDraw,
+    clear_occ: Option<&RowOcclusion>,
     target: &mut T,
     stride: i32,
     scale: u32,
@@ -1190,8 +1231,14 @@ fn draw_indexed_op_stack<R: RenderResources + ?Sized, T: RenderTarget>(
             clip: DamageRect::new(0, 0, 1, 1),
         };
         let op_res = OperationResources::new(resources, &op, scale)?;
+        maybe_clear_before_tex_quad(target, stride, clear_occ, opcode, words, at, &op_res);
         execute_strip_draw(&op_res, words, at, rect_count, draw, target, stride, scale_i);
     } else {
+        if let Some(occ) = clear_occ {
+            occ.for_each_uncovered(|y, x0, x1| {
+                target.clear_span((y * stride + x0) as usize, (x1 - x0) as usize);
+            });
+        }
         execute_strip_draw(
             resources, words, at, rect_count, draw, target, stride, scale_i,
         );
@@ -1515,6 +1562,11 @@ pub struct OperationResources<'a, R: RenderResources + ?Sized> {
 }
 
 impl<'a, R: RenderResources + ?Sized> OperationResources<'a, R> {
+    #[inline]
+    pub(crate) fn is_opaque_5650(&self) -> bool {
+        matches!(self.texture, Some(ref v) if v.psm == psm::PSM_5650 && v.w > 0 && v.h > 0)
+    }
+
     pub fn new(source: &'a R, operation: &Operation<'_>, scale: u32) -> Result<Self, RenderError> {
         if !(1..=MAX_RENDER_SCALE).contains(&scale)
             || operation.words.first().copied() != Some(operation.opcode)
@@ -1969,31 +2021,8 @@ impl RenderTarget for SurfaceTarget<'_> {
         let src = &src_bytes[..count * 2];
         match self.format {
             PixelFormat::Rgb565 => {
-                if let (Some(src16), Some(dst16)) =
-                    (aligned_words::<u16>(src), aligned_words_mut::<u16>(dst))
-                {
-                    let mut i = 0usize;
-                    if (((src16.as_ptr() as usize) | (dst16.as_ptr() as usize)) & 2) == 0 {
-                        let pairs = count / 2;
-                        let src32 = unsafe {
-                            core::slice::from_raw_parts(src16.as_ptr().cast::<u32>(), pairs)
-                        };
-                        let dst32 = unsafe {
-                            core::slice::from_raw_parts_mut(dst16.as_mut_ptr().cast::<u32>(), pairs)
-                        };
-                        for (d, &s) in dst32.iter_mut().zip(src32) {
-                            let w = u32::from_le(s);
-                            let swapped = ((w & 0x001f_001f) << 11)
-                                | (w & 0x07e0_07e0)
-                                | ((w >> 11) & 0x001f_001f);
-                            *d = swapped.to_le();
-                        }
-                        i = pairs * 2;
-                    }
-                    while i < count {
-                        dst16[i] = bgr565_to_rgb565(u16::from_le(src16[i])).to_le();
-                        i += 1;
-                    }
+                if let Some(dst16) = aligned_words_mut::<u16>(dst) {
+                    blit_psm5650_to_rgb565_native(dst16, src);
                 } else {
                     for (d, s) in dst
                         .as_chunks_mut::<2>()

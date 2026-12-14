@@ -1655,7 +1655,7 @@ pub(crate) fn run_strip<T: RenderTarget, E>(
     stride: i32,
     clear: bool,
     strip: Clip,
-    mut draw_op_fn: impl FnMut(&mut T, StripDraw) -> Result<(), E>,
+    mut draw_op_fn: impl FnMut(&mut T, StripDraw, Option<&RowOcclusion>) -> Result<(), E>,
 ) -> Result<(), E> {
     if strip.x0 >= strip.x1 || strip.y0 >= strip.y1 {
         return Ok(());
@@ -1685,8 +1685,26 @@ pub(crate) fn run_strip<T: RenderTarget, E>(
         }
     }
 
+    // Fast path: if the very first back-to-front op is a full-strip TEX_QUAD,
+    // defer `clear_span` to the caller so opaque PSM_5650 backgrounds skip the
+    // redundant full-strip clear without double-fetching the texture.
+    let defer_clear_to_bottom = clear
+        && !occ.is_fully_occluded()
+        && overflow.is_empty()
+        && stack_len > 0
+        && {
+            let bottom = unsafe { stack_buf[stack_len - 1].assume_init() };
+            let op = scene.op(bottom.op_index as usize);
+            op.opcode() == draw_op::TEX_QUAD
+                && !bottom.has_hole()
+                && (bottom.x0 as i32) <= strip.x0
+                && (bottom.y0 as i32) <= strip.y0
+                && (bottom.x1 as i32) >= strip.x1
+                && (bottom.y1 as i32) >= strip.y1
+        };
+
     // Clear only pixels that no opaque operation covers.
-    if clear && !occ.is_fully_occluded() {
+    if clear && !occ.is_fully_occluded() && !defer_clear_to_bottom {
         occ.for_each_uncovered(|y, x0, x1| {
             target.clear_span((y * stride + x0) as usize, (x1 - x0) as usize);
         });
@@ -1694,11 +1712,16 @@ pub(crate) fn run_strip<T: RenderTarget, E>(
 
     // Back-to-front painter-order execution pass.
     for &draw in overflow.iter().rev() {
-        draw_op_fn(target, draw)?;
+        draw_op_fn(target, draw, None)?;
     }
     for idx in (0..stack_len).rev() {
         let draw = unsafe { stack_buf[idx].assume_init() };
-        draw_op_fn(target, draw)?;
+        let clear_occ = if defer_clear_to_bottom && idx + 1 == stack_len {
+            Some(&occ)
+        } else {
+            None
+        };
+        draw_op_fn(target, draw, clear_occ)?;
     }
     Ok(())
 }
@@ -1711,7 +1734,7 @@ pub(crate) fn run_region<T: RenderTarget, E>(
     stride: i32,
     clear: bool,
     root: Clip,
-    mut draw_op_fn: impl FnMut(&mut T, StripDraw) -> Result<(), E>,
+    mut draw_op_fn: impl FnMut(&mut T, StripDraw, Option<&RowOcclusion>) -> Result<(), E>,
 ) -> Result<(), E> {
     if root.x0 >= root.x1 || root.y0 >= root.y1 {
         return Ok(());

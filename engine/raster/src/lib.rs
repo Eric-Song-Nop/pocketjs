@@ -651,31 +651,54 @@ pub(crate) const fn bgr565_to_rgb565(px16: u16) -> u16 {
 }
 
 #[inline]
-fn blit_psm5650_to_rgb565_native(dst: &mut [u16], src: &[u8]) {
+pub(crate) fn blit_psm5650_to_rgb565_native(dst: &mut [u16], src: &[u8]) {
+    let len = dst.len();
+    if len == 0 {
+        return;
+    }
     if let Some(src16) = aligned_words::<u16>(src) {
         let mut i = 0usize;
-        let len = dst.len();
-        if (((dst.as_ptr() as usize) | (src16.as_ptr() as usize)) & 2) == 0 {
-            let pairs = len / 2;
-            let dst32 =
-                unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u32>(), pairs) };
-            let src32 =
-                unsafe { core::slice::from_raw_parts(src16.as_ptr().cast::<u32>(), pairs) };
-            for (d, &s) in dst32.iter_mut().zip(src32) {
+        // Peel one leading pixel when dst is 2-byte aligned so both dst and src
+        // become 4-byte aligned simultaneously whenever their parity matches.
+        if ((dst.as_ptr() as usize) & 2) != 0 {
+            dst[0] = bgr565_to_rgb565(u16::from_le(src16[0])).to_le();
+            i = 1;
+        }
+        let rem = len - i;
+        if rem >= 2 && ((src16[i..].as_ptr() as usize) & 2) == 0 {
+            let pairs = rem / 2;
+            let dst32 = unsafe {
+                core::slice::from_raw_parts_mut(dst.as_mut_ptr().add(i).cast::<u32>(), pairs)
+            };
+            let src32 = unsafe {
+                core::slice::from_raw_parts(src16.as_ptr().add(i).cast::<u32>(), pairs)
+            };
+            #[inline(always)]
+            fn swap_pair(s: u32) -> u32 {
                 let w = u32::from_le(s);
-                let swapped =
-                    ((w & 0x001f_001f) << 11) | (w & 0x07e0_07e0) | ((w >> 11) & 0x001f_001f);
-                *d = swapped.to_le();
+                (((w & 0x001f_001f) << 11) | (w & 0x07e0_07e0) | ((w >> 11) & 0x001f_001f)).to_le()
             }
-            i = pairs * 2;
+            let mut p = 0usize;
+            while p + 4 <= pairs {
+                dst32[p] = swap_pair(src32[p]);
+                dst32[p + 1] = swap_pair(src32[p + 1]);
+                dst32[p + 2] = swap_pair(src32[p + 2]);
+                dst32[p + 3] = swap_pair(src32[p + 3]);
+                p += 4;
+            }
+            while p < pairs {
+                dst32[p] = swap_pair(src32[p]);
+                p += 1;
+            }
+            i += pairs * 2;
         }
         while i < len {
-            dst[i] = bgr565_to_rgb565(u16::from_le(src16[i]));
+            dst[i] = bgr565_to_rgb565(u16::from_le(src16[i])).to_le();
             i += 1;
         }
     } else {
         for (d, s) in dst.iter_mut().zip(src.as_chunks::<2>().0) {
-            *d = bgr565_to_rgb565(u16::from_le_bytes(*s));
+            *d = bgr565_to_rgb565(u16::from_le_bytes(*s)).to_le();
         }
     }
 }
@@ -1922,7 +1945,23 @@ fn render_scaled_impl<T: RenderTarget>(
             width,
             clear,
             screen,
-            |target, draw| {
+            |target, draw, clear_occ| {
+                if let Some(occ) = clear_occ {
+                    let indexed = scene.op(draw.op_index as usize);
+                    let at = indexed.start();
+                    let opaque_base = indexed.opcode() == draw_op::TEX_QUAD
+                        && at + 8 < words.len()
+                        && (words[at + 8] >> 24) == 0xff
+                        && matches!(
+                            ui.texture(words[at + 1] as i32),
+                            Some(v) if v.psm == pocket_spec::psm::PSM_5650 && v.w > 0 && v.h > 0
+                        );
+                    if !opaque_base {
+                        occ.for_each_uncovered(|y, x0, x1| {
+                            target.clear_span((y * width + x0) as usize, (x1 - x0) as usize);
+                        });
+                    }
+                }
                 draw_lenient_strip_op(ui, words, &scene, draw, target, width, scale_i);
                 Ok(())
             },
@@ -2034,7 +2073,23 @@ fn render_damage_regions<T: RenderTarget>(
                 width,
                 true,
                 physical,
-                |target, draw| {
+                |target, draw, clear_occ| {
+                    if let Some(occ) = clear_occ {
+                        let indexed = scene.op(draw.op_index as usize);
+                        let at = indexed.start();
+                        let opaque_base = indexed.opcode() == draw_op::TEX_QUAD
+                            && at + 8 < words.len()
+                            && (words[at + 8] >> 24) == 0xff
+                            && matches!(
+                                ui.texture(words[at + 1] as i32),
+                                Some(v) if v.psm == pocket_spec::psm::PSM_5650 && v.w > 0 && v.h > 0
+                            );
+                        if !opaque_base {
+                            occ.for_each_uncovered(|y, x0, x1| {
+                                target.clear_span((y * width + x0) as usize, (x1 - x0) as usize);
+                            });
+                        }
+                    }
                     draw_lenient_strip_op(ui, words, &scene, draw, target, width, scale);
                     Ok(())
                 },
@@ -2103,7 +2158,7 @@ pub(crate) fn render_scaled_clipped<T: RenderTarget>(
             width,
             false,
             screen,
-            |target, draw| {
+            |target, draw, _clear_occ| {
                 draw_lenient_strip_op(ui, words, &scene, draw, target, width, scale);
                 Ok(())
             },
@@ -5318,9 +5373,88 @@ fn tex_quad_nearest_5650_identity<T: RenderTarget>(
     let (twf, thf) = (quad.width as f32, quad.height as f32);
     let (tw_max, th_max) = (quad.width as i32 - 1, quad.height as i32 - 1);
     let width = quad.width as usize;
+
+    // Row-major 1:1 unscaled fast path: zero per-pixel float math, sequential
+    // PSRAM burst reads/writes (no 64px vertical column thrashing), and 466px
+    // circular bezel chord clipping on StopWatch (xtensa).
+    if quad.u0 == 0.0
+        && quad.u1 == 1.0
+        && quad.v0 == 0.0
+        && quad.v1 == 1.0
+        && (quad.inv_w * twf - 1.0).abs() < 1e-4
+        && (quad.inv_h * thf - 1.0).abs() < 1e-4
+        && c.x0 >= quad.x
+        && c.x1 <= quad.x + quad.width as i32
+        && c.y0 >= quad.y
+        && c.y1 <= quad.y + quad.height as i32
+    {
+        for py in c.y0..c.y1 {
+            #[cfg(target_arch = "xtensa")]
+            let (rx0, rx1) = if stride == 466 && (py as u32) < 466 {
+                let sym_y = if py < 233 {
+                    py as usize
+                } else {
+                    (465 - py) as usize
+                };
+                let inset = ROUND_466_INSET[sym_y] as i32;
+                (c.x0.max(inset), c.x1.min(466 - inset))
+            } else {
+                (c.x0, c.x1)
+            };
+            #[cfg(not(target_arch = "xtensa"))]
+            let (rx0, rx1) = (c.x0, c.x1);
+            if rx0 >= rx1 {
+                continue;
+            }
+            let count = (rx1 - rx0) as usize;
+            let ty = (py - quad.y) as usize;
+            let tx0 = (rx0 - quad.x) as usize;
+            let byte_off = (ty * width + tx0) * 2;
+            target.blit_psm5650(
+                (py * stride + rx0) as usize,
+                &pixels[byte_off..byte_off + count * 2],
+                count,
+            );
+        }
+        return;
+    }
+
     let mut columns = [0i32; SPAN];
     let mut colors = [0u32; SPAN];
     let fetch_words = aligned_words::<u16>(pixels);
+
+    // Direct RGB565 fast path for scaled opaque PSM_5650 quads (e.g. Tab5 512x256 -> 640x360):
+    // skips RGBA8888 expansion and alpha-blending completely.
+    if let Some(words) = fetch_words {
+        if let Some((base_ptr, row_stride)) =
+            target.rgb565_rect_ptr(c.x0, c.x1 - 1, c.y0, c.y1 - 1, stride)
+        {
+            let mut band = c.x0;
+            while band < c.x1 {
+                let count = ((c.x1 - band) as usize).min(SPAN);
+                for (index, tx) in columns[..count].iter_mut().enumerate() {
+                    *tx = ((quad.u(band + index as i32) * twf) as i32).clamp(0, tw_max);
+                }
+                let x_off = (band - c.x0) as usize;
+                let mut row_ptr = unsafe { base_ptr.add(x_off) };
+                for py in c.y0..c.y1 {
+                    let ty = ((quad.v(py) * thf) as i32).clamp(0, th_max) as usize;
+                    let row = ty * width;
+                    for (i, &tx) in columns[..count].iter().enumerate() {
+                        unsafe {
+                            *row_ptr.add(i) =
+                                bgr565_to_rgb565(u16::from_le(*words.get_unchecked(row + tx as usize)))
+                                    .to_le();
+                        }
+                    }
+                    row_ptr = unsafe { row_ptr.add(row_stride) };
+                }
+                band += count as i32;
+            }
+            return;
+        }
+    }
+
     let mut band = c.x0;
     while band < c.x1 {
         let count = ((c.x1 - band) as usize).min(SPAN);

@@ -4,7 +4,8 @@ use super::{
     bgr565_to_rgb565, blend_rgb565_branchless, blend_rgb565_packed, div_nonnegative, edge_bias,
     orient, pack_rgb565, pack_rgba4444_to_rgb565, tex_tri_nearest,
     tex_tri_nearest_psm5650_rgb565_fixed16, tex_tri_nearest_rgba4444_rgb565_fixed16,
-    tex_tri_nearest_rgba8888_rgb565_fixed16, FetchRgb565Words, FetchRgba4444Words,
+    tex_tri_nearest_rgba8888_rgb565_fixed16, tex_tri_nearest_t8_rgb565_fixed16, FetchRgb565Words,
+    FetchRgba4444Words,
     FetchRgba8888Words, FixedTriInput, Rgb565Target, TexTriRows, TexTriangle, TriangleRow,
     TriangleRows, TriangleRows32,
 };
@@ -853,6 +854,115 @@ fn swar_rgba4444_rgb565_span_kernels_match_scalar_oracle() {
                 );
             }
             assert_eq!(act_2d.0, exp_2d, "2d align={align_off} len={len}");
+        }
+    }
+}
+
+#[test]
+fn fixed16_t8_matches_rgba8888_for_sorted_and_unsorted_palettes() {
+    let w = 32u32;
+    let h = 32u32;
+
+    // Build a sorted palette: 0 = transparent, 1..=128 = opaque, 129..=255 = translucent.
+    let mut pal_sorted = vec![0u8; 1024];
+    for i in 1usize..256 {
+        let r = ((i * 53 + 17) & 0xff) as u8;
+        let g = ((i * 97 + 41) & 0xff) as u8;
+        let b = ((i * 193 + 73) & 0xff) as u8;
+        let a = if i <= 128 {
+            255u8
+        } else {
+            (((i - 128) * 2).min(254)) as u8
+        };
+        pal_sorted[i * 4] = r;
+        pal_sorted[i * 4 + 1] = g;
+        pal_sorted[i * 4 + 2] = b;
+        pal_sorted[i * 4 + 3] = a;
+    }
+
+    // Also build a reversed/unsorted palette to verify fallback correctness.
+    let mut pal_unsorted = vec![0u8; 1024];
+    for i in 0usize..256 {
+        let src = 255 - i;
+        pal_unsorted[i * 4..i * 4 + 4].copy_from_slice(&pal_sorted[src * 4..src * 4 + 4]);
+    }
+
+    let mut seed = 0x51a7_c0deu32;
+    let mut indices = vec![0u8; (w * h) as usize];
+    for slot in indices.iter_mut() {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let k = (seed >> 24) as u8;
+        *slot = if k < 80 { 0 } else { k };
+    }
+
+    for (label, pal) in [("sorted", &pal_sorted), ("unsorted", &pal_unsorted)] {
+        let mut rgba_words = vec![0u32; (w * h) as usize];
+        for (dst, &idx) in rgba_words.iter_mut().zip(indices.iter()) {
+            let o = idx as usize * 4;
+            *dst = u32::from_le_bytes([pal[o], pal[o + 1], pal[o + 2], pal[o + 3]]);
+        }
+
+        for mod_alpha in [255u32, 160u32] {
+            for (x0, y0, x1, y1, x2, y2) in [
+                (2, 2, 46, 2, 46, 34),   // horizontal row fast path
+                (3, 1, 45, 7, 17, 37),   // tilted 2D path
+                (-4, -2, 52, 14, 10, 44), // out-of-bounds clamped path
+            ] {
+                let stride = 48i32;
+                let area = orient(
+                    2 * x0 as i64,
+                    2 * y0 as i64,
+                    2 * x1 as i64,
+                    2 * y1 as i64,
+                    2 * x2 as i64,
+                    2 * y2 as i64,
+                )
+                .abs();
+                let inp = FixedTriInput {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    min_x: 0,
+                    max_x: 48,
+                    min_y: 0,
+                    max_y: 40,
+                    u: [0.02, 0.98, 0.35],
+                    v: [0.04, 0.12, 0.96],
+                    inv_area: 1.0 / area as f32,
+                    width: w,
+                    height: h,
+                    mod_alpha,
+                };
+
+                let init: Vec<u16> = (0..(48 * 40))
+                    .map(|i| (i as u16).wrapping_mul(0x2469).wrapping_add(0x1357))
+                    .collect();
+                let mut fb_ref = init.clone();
+                let mut fb_t8 = init;
+                let mut tgt_ref = Rgb565Target { pixels: &mut fb_ref };
+                let mut tgt_t8 = Rgb565Target { pixels: &mut fb_t8 };
+
+                assert!(tex_tri_nearest_rgba8888_rgb565_fixed16(
+                    &mut tgt_ref,
+                    stride,
+                    &inp,
+                    &rgba_words
+                ));
+                assert!(tex_tri_nearest_t8_rgb565_fixed16(
+                    &mut tgt_t8,
+                    stride,
+                    &inp,
+                    &indices,
+                    pal
+                ));
+                assert_eq!(
+                    fb_t8, fb_ref,
+                    "PSM_T8 mismatch for {label} palette mod_alpha={mod_alpha} tri=({x0},{y0})-({x1},{y1})-({x2},{y2})"
+                );
+            }
         }
     }
 }

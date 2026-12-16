@@ -3665,6 +3665,17 @@ fn tex_tri<T: RenderTarget>(
                             }
                         }
                     }
+                    Texels::Indexed(pixels, palette) => {
+                        if tex_tri_nearest_t8_rgb565_fixed16(
+                            target,
+                            stride,
+                            &fixed_input,
+                            pixels,
+                            palette,
+                        ) {
+                            return;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -4910,6 +4921,592 @@ pub(crate) fn tex_tri_nearest_rgba4444_rgb565_fixed16<T: RenderTarget>(
                     }
                 }
             }
+        }
+    }
+    true
+}
+
+/// Pre-decoded 256-entry `PSM_T8` CLUT in L1-friendly layout (768 bytes total):
+/// `rgb[i]` holds the target RGB565 value, `a5[i]` holds the 5-bit alpha
+/// (`0` = transparent, `32` = opaque, `1..=31` = translucent blend weight).
+/// When the palette follows the sorted convention (`a5[0] == 0` and
+/// `a5[1..=opaque_end] == 32`), the 2-pixel inner loop skips transparent pairs
+/// without touching the LUT and stores opaque pairs as a single 32-bit word.
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+struct T8Lut {
+    rgb: [u16; 256],
+    a5: [u8; 256],
+    zero_transparent: bool,
+    opaque_end: usize,
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+impl T8Lut {
+    const fn zeroed() -> Self {
+        Self {
+            rgb: [0u16; 256],
+            a5: [0u8; 256],
+            zero_transparent: false,
+            opaque_end: 0,
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct T8LutKey {
+    ptr: usize,
+    mod_alpha: u32,
+    fp: [u32; 4],
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+impl T8LutKey {
+    const EMPTY: Self = Self {
+        ptr: 0,
+        mod_alpha: u32::MAX,
+        fp: [0; 4],
+    };
+
+    #[inline(always)]
+    fn from_palette(palette: &[u8], mod_alpha: u32) -> Self {
+        let p = palette.as_ptr();
+        // 4-word content fingerprint prevents stale hits if dynamic character packs
+        // reuse a freed PSRAM allocation at the same address.
+        let w = |off: usize| unsafe {
+            u32::from_le_bytes([
+                *p.add(off),
+                *p.add(off + 1),
+                *p.add(off + 2),
+                *p.add(off + 3),
+            ])
+        };
+        Self {
+            ptr: p as usize,
+            mod_alpha,
+            fp: [w(0), w(256), w(512), w(1020)],
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+struct T8LutSlot {
+    in_use: core::sync::atomic::AtomicBool,
+    data: core::cell::UnsafeCell<T8LutSlotData>,
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+struct T8LutSlotData {
+    key: T8LutKey,
+    lut: T8Lut,
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+unsafe impl Sync for T8LutSlot {}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+const T8_LUT_CACHE_SLOTS: usize = 4;
+
+// Lives in fast internal SRAM (.bss) on ESP32-S3/P4 (~3.2 KB total), eliminating
+// both ~500x/frame per-triangle CLUT re-decoding and SPIRAM-stack LUT fetches.
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+static T8_LUT_CACHE: [T8LutSlot; T8_LUT_CACHE_SLOTS] = [
+    T8LutSlot {
+        in_use: core::sync::atomic::AtomicBool::new(false),
+        data: core::cell::UnsafeCell::new(T8LutSlotData {
+            key: T8LutKey::EMPTY,
+            lut: T8Lut::zeroed(),
+        }),
+    },
+    T8LutSlot {
+        in_use: core::sync::atomic::AtomicBool::new(false),
+        data: core::cell::UnsafeCell::new(T8LutSlotData {
+            key: T8LutKey::EMPTY,
+            lut: T8Lut::zeroed(),
+        }),
+    },
+    T8LutSlot {
+        in_use: core::sync::atomic::AtomicBool::new(false),
+        data: core::cell::UnsafeCell::new(T8LutSlotData {
+            key: T8LutKey::EMPTY,
+            lut: T8Lut::zeroed(),
+        }),
+    },
+    T8LutSlot {
+        in_use: core::sync::atomic::AtomicBool::new(false),
+        data: core::cell::UnsafeCell::new(T8LutSlotData {
+            key: T8LutKey::EMPTY,
+            lut: T8Lut::zeroed(),
+        }),
+    },
+];
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+static T8_LUT_CACHE_NEXT: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+enum T8LutGuard {
+    Cached(usize),
+    Owned(T8Lut),
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+impl T8LutGuard {
+    #[inline(always)]
+    fn as_ref(&self) -> &T8Lut {
+        match self {
+            T8LutGuard::Cached(idx) => unsafe { &(*T8_LUT_CACHE[*idx].data.get()).lut },
+            T8LutGuard::Owned(lut) => lut,
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+impl Drop for T8LutGuard {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if let T8LutGuard::Cached(idx) = *self {
+            T8_LUT_CACHE[idx]
+                .in_use
+                .store(false, core::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[inline(never)]
+fn decode_clut_rgb565_a5_into(palette: &[u8], mod_alpha: u32, out: &mut T8Lut) {
+    let p = palette.as_ptr();
+    if mod_alpha >= 255 {
+        for i in 0..256usize {
+            let off = i << 2;
+            let c = unsafe {
+                u32::from_le_bytes([
+                    *p.add(off),
+                    *p.add(off + 1),
+                    *p.add(off + 2),
+                    *p.add(off + 3),
+                ])
+            };
+            out.rgb[i] = pack_rgb565_abgr(c);
+            let a8 = c >> 24;
+            out.a5[i] = if a8 == 0 {
+                0
+            } else if a8 >= 255 {
+                32
+            } else {
+                ((a8 + 4) >> 3) as u8
+            };
+        }
+    } else {
+        for i in 0..256usize {
+            let off = i << 2;
+            let c = unsafe {
+                u32::from_le_bytes([
+                    *p.add(off),
+                    *p.add(off + 1),
+                    *p.add(off + 2),
+                    *p.add(off + 3),
+                ])
+            };
+            out.rgb[i] = pack_rgb565_abgr(c);
+            let a8 = div255((c >> 24) * mod_alpha);
+            out.a5[i] = if a8 == 0 {
+                0
+            } else if a8 >= 255 {
+                32
+            } else {
+                ((a8 + 4) >> 3) as u8
+            };
+        }
+    }
+    let zero_transparent = out.a5[0] == 0;
+    let mut opaque_end = 0usize;
+    if zero_transparent {
+        while opaque_end + 1 < 256 && out.a5[opaque_end + 1] == 32 {
+            opaque_end += 1;
+        }
+    }
+    out.zero_transparent = zero_transparent;
+    out.opaque_end = opaque_end;
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[inline]
+fn acquire_t8_lut(palette: &[u8], mod_alpha: u32) -> T8LutGuard {
+    use core::sync::atomic::Ordering;
+    let key = T8LutKey::from_palette(palette, mod_alpha);
+    // Pass 1: try to claim a slot whose decoded LUT already matches `key`.
+    for idx in 0..T8_LUT_CACHE_SLOTS {
+        if T8_LUT_CACHE[idx]
+            .in_use
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            let matched = unsafe { (*T8_LUT_CACHE[idx].data.get()).key == key };
+            if matched {
+                return T8LutGuard::Cached(idx);
+            }
+            T8_LUT_CACHE[idx].in_use.store(false, Ordering::Release);
+        }
+    }
+    // Pass 2: miss — claim a free slot round-robin and decode in place.
+    let start = T8_LUT_CACHE_NEXT.fetch_add(1, Ordering::Relaxed) % T8_LUT_CACHE_SLOTS;
+    for step in 0..T8_LUT_CACHE_SLOTS {
+        let idx = (start + step) % T8_LUT_CACHE_SLOTS;
+        if T8_LUT_CACHE[idx]
+            .in_use
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            unsafe {
+                let slot = &mut *T8_LUT_CACHE[idx].data.get();
+                if slot.key != key {
+                    decode_clut_rgb565_a5_into(palette, mod_alpha, &mut slot.lut);
+                    slot.key = key;
+                }
+            }
+            return T8LutGuard::Cached(idx);
+        }
+    }
+    // Fallback if all 4 slots are concurrently busy (e.g. >4 host threads).
+    let mut lut = T8Lut::zeroed();
+    decode_clut_rgb565_a5_into(palette, mod_alpha, &mut lut);
+    T8LutGuard::Owned(lut)
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[derive(Clone, Copy)]
+struct SpanStepT8 {
+    tex: *const u8,
+    rgb: *const u16,
+    a5: *const u8,
+    du_fp: i32,
+    dv_fp: i32,
+    w_shift: u32,
+    opaque_end: usize,
+    zero_transparent: bool,
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[inline(always)]
+unsafe fn shade_one_t8_rgb565(dst: *mut u16, idx: usize, rgb: *const u16, a5: *const u8) {
+    let alpha = unsafe { *a5.add(idx) } as u32;
+    if alpha >= 32 {
+        unsafe {
+            *dst = *rgb.add(idx);
+        }
+    } else if alpha > 0 {
+        let src = unsafe { *rgb.add(idx) };
+        let dst_px = unsafe { *dst };
+        unsafe {
+            *dst = blend_rgb565_packed(dst_px, src, alpha);
+        }
+    }
+}
+
+/// Horizontal single-row leaf span rasterizer for `PSM_T8` -> `RGB565`
+/// (`ty0 == ty_end` along the scanline): 1-byte/texel fetch, zero-cost
+/// transparent pair skip, and 32-bit paired opaque store from L1-cached LUT.
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[inline(never)]
+unsafe fn raster_span_t8_rgb565_row_inbounds(
+    mut p: *mut u16,
+    mut len: usize,
+    tex_row: *const u8,
+    lut: &T8Lut,
+    mut u_fp: i32,
+    du_fp: i32,
+) {
+    if len == 0 {
+        return;
+    }
+    let rgb = lut.rgb.as_ptr();
+    let a5 = lut.a5.as_ptr();
+    let opaque_end = lut.opaque_end;
+    let zero_transparent = lut.zero_transparent;
+    #[cfg(target_endian = "little")]
+    {
+        if ((p as usize) & 2) != 0 {
+            let idx = unsafe { *tex_row.add(((u_fp as u32) >> 16) as usize) } as usize;
+            u_fp = u_fp.wrapping_add(du_fp);
+            unsafe {
+                shade_one_t8_rgb565(p, idx, rgb, a5);
+                p = p.add(1);
+            }
+            len -= 1;
+        }
+        let pairs = len >> 1;
+        let mut p32 = p.cast::<u32>();
+        let du2 = du_fp.wrapping_shl(1);
+        for _ in 0..pairs {
+            let u1 = u_fp.wrapping_add(du_fp);
+            let i0 = unsafe { *tex_row.add(((u_fp as u32) >> 16) as usize) } as usize;
+            let i1 = unsafe { *tex_row.add(((u1 as u32) >> 16) as usize) } as usize;
+            u_fp = u_fp.wrapping_add(du2);
+            if zero_transparent && (i0 | i1) == 0 {
+                // Both transparent: zero LUT reads, zero framebuffer writes.
+            } else if i0.wrapping_sub(1) < opaque_end && i1.wrapping_sub(1) < opaque_end {
+                unsafe {
+                    let c0 = *rgb.add(i0) as u32;
+                    let c1 = *rgb.add(i1) as u32;
+                    *p32 = c0 | (c1 << 16);
+                }
+            } else {
+                let q = p32.cast::<u16>();
+                unsafe {
+                    shade_one_t8_rgb565(q, i0, rgb, a5);
+                    shade_one_t8_rgb565(q.add(1), i1, rgb, a5);
+                }
+            }
+            p32 = unsafe { p32.add(1) };
+        }
+        if (len & 1) != 0 {
+            let idx = unsafe { *tex_row.add(((u_fp as u32) >> 16) as usize) } as usize;
+            unsafe {
+                shade_one_t8_rgb565(p32.cast::<u16>(), idx, rgb, a5);
+            }
+        }
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for _ in 0..len {
+            let idx = unsafe { *tex_row.add(((u_fp as u32) >> 16) as usize) } as usize;
+            u_fp = u_fp.wrapping_add(du_fp);
+            unsafe {
+                shade_one_t8_rgb565(p, idx, rgb, a5);
+                p = p.add(1);
+            }
+        }
+    }
+}
+
+/// General 2D leaf span rasterizer for proven-in-bounds power-of-two `PSM_T8`
+/// -> `RGB565` (5 register arguments on Xtensa LX7, zero stack spills).
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[inline(never)]
+unsafe fn raster_span_t8_rgb565_inbounds(
+    mut p: *mut u16,
+    mut len: usize,
+    step: &SpanStepT8,
+    mut u_fp: i32,
+    mut v_fp: i32,
+) {
+    if len == 0 {
+        return;
+    }
+    let tex = step.tex;
+    let rgb = step.rgb;
+    let a5 = step.a5;
+    let du_fp = step.du_fp;
+    let dv_fp = step.dv_fp;
+    let w_shift = step.w_shift;
+    let opaque_end = step.opaque_end;
+    let zero_transparent = step.zero_transparent;
+    #[cfg(target_endian = "little")]
+    {
+        if ((p as usize) & 2) != 0 {
+            let off = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+            u_fp = u_fp.wrapping_add(du_fp);
+            v_fp = v_fp.wrapping_add(dv_fp);
+            let idx = unsafe { *tex.add(off as usize) } as usize;
+            unsafe {
+                shade_one_t8_rgb565(p, idx, rgb, a5);
+                p = p.add(1);
+            }
+            len -= 1;
+        }
+        let pairs = len >> 1;
+        let mut p32 = p.cast::<u32>();
+        let du2 = du_fp.wrapping_shl(1);
+        let dv2 = dv_fp.wrapping_shl(1);
+        for _ in 0..pairs {
+            let off0 = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+            let u1 = u_fp.wrapping_add(du_fp);
+            let v1 = v_fp.wrapping_add(dv_fp);
+            let off1 = (((v1 as u32) >> 16) << w_shift) | ((u1 as u32) >> 16);
+            u_fp = u_fp.wrapping_add(du2);
+            v_fp = v_fp.wrapping_add(dv2);
+            let i0 = unsafe { *tex.add(off0 as usize) } as usize;
+            let i1 = unsafe { *tex.add(off1 as usize) } as usize;
+            if zero_transparent && (i0 | i1) == 0 {
+                // Both transparent: skip without touching LUT or framebuffer.
+            } else if i0.wrapping_sub(1) < opaque_end && i1.wrapping_sub(1) < opaque_end {
+                unsafe {
+                    let c0 = *rgb.add(i0) as u32;
+                    let c1 = *rgb.add(i1) as u32;
+                    *p32 = c0 | (c1 << 16);
+                }
+            } else {
+                let q = p32.cast::<u16>();
+                unsafe {
+                    shade_one_t8_rgb565(q, i0, rgb, a5);
+                    shade_one_t8_rgb565(q.add(1), i1, rgb, a5);
+                }
+            }
+            p32 = unsafe { p32.add(1) };
+        }
+        if (len & 1) != 0 {
+            let off = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+            let idx = unsafe { *tex.add(off as usize) } as usize;
+            unsafe {
+                shade_one_t8_rgb565(p32.cast::<u16>(), idx, rgb, a5);
+            }
+        }
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for _ in 0..len {
+            let off = (((v_fp as u32) >> 16) << w_shift) | ((u_fp as u32) >> 16);
+            u_fp = u_fp.wrapping_add(du_fp);
+            v_fp = v_fp.wrapping_add(dv_fp);
+            let idx = unsafe { *tex.add(off as usize) } as usize;
+            unsafe {
+                shade_one_t8_rgb565(p, idx, rgb, a5);
+                p = p.add(1);
+            }
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn raster_span_t8_rgb565_clamped(
+    dst: &mut [u16],
+    pixels: &[u8],
+    lut: &T8Lut,
+    width: i32,
+    tw_max: i32,
+    th_max: i32,
+    mut u_fp: i32,
+    mut v_fp: i32,
+    du_fp: i32,
+    dv_fp: i32,
+) {
+    for pixel in dst.iter_mut() {
+        let tx = (u_fp >> 16).clamp(0, tw_max);
+        let ty = (v_fp >> 16).clamp(0, th_max);
+        u_fp = u_fp.wrapping_add(du_fp);
+        v_fp = v_fp.wrapping_add(dv_fp);
+        let idx = pixels[(ty * width + tx) as usize] as usize;
+        let alpha = lut.a5[idx] as u32;
+        if alpha >= 32 {
+            *pixel = lut.rgb[idx];
+        } else if alpha > 0 {
+            *pixel = blend_rgb565_packed(*pixel, lut.rgb[idx], alpha);
+        }
+    }
+}
+
+/// Pure-integer 16.16 fixed-point affine UV scanline stepper for `PSM_T8`
+/// (1-byte/texel CLUT8 with 256-entry 8-bit ABGR palette) -> `RGB565` on 32-bit
+/// MCU targets (`xtensa` / `riscv32` / `arm`): full RGB565 color quality +
+/// 32-level Alpha5 with half the texture bandwidth of `PSM_4444`.
+#[cfg(any(test, target_arch = "xtensa", target_arch = "riscv32", target_arch = "arm"))]
+pub(crate) fn tex_tri_nearest_t8_rgb565_fixed16<T: RenderTarget>(
+    target: &mut T,
+    stride: i32,
+    inp: &FixedTriInput,
+    pixels: &[u8],
+    palette: &[u8],
+) -> bool {
+    if palette.len() < 1024 {
+        return false;
+    }
+    let Some(mut setup) = FixedTriSetup::new(inp) else {
+        return false;
+    };
+    let Some((mut row_ptr, row_stride)) =
+        target.rgb565_rect_ptr(inp.min_x, inp.max_x, inp.min_y, inp.max_y, stride)
+    else {
+        return false;
+    };
+    let lut_guard = acquire_t8_lut(palette, inp.mod_alpha);
+    let lut = lut_guard.as_ref();
+    let w_shift = inp.width.trailing_zeros();
+    let pow2_ok = inp.width.is_power_of_two() && pixels.len() >= ((inp.height as usize) << w_shift);
+    let u_limit = (inp.width as i32) << 16;
+    let v_limit = (inp.height as i32) << 16;
+    let width = inp.width as i32;
+    let tw_max = width - 1;
+    let th_max = inp.height as i32 - 1;
+    let tex_ptr = pixels.as_ptr();
+    let step = SpanStepT8 {
+        tex: tex_ptr,
+        rgb: lut.rgb.as_ptr(),
+        a5: lut.a5.as_ptr(),
+        du_fp: setup.du_dx,
+        dv_fp: setup.dv_dx,
+        w_shift,
+        opaque_end: lut.opaque_end,
+        zero_transparent: lut.zero_transparent,
+    };
+    #[cfg(target_arch = "xtensa")]
+    let round_466 = stride == 466;
+
+    for y in inp.min_y..inp.max_y {
+        #[allow(unused_mut)]
+        let (mut first, mut end) = setup.rows.next_span();
+        #[cfg(target_arch = "xtensa")]
+        if round_466 {
+            (first, end) = round_466_clip_span(y, inp.min_x, first, end);
+        }
+        let _ = y;
+        let cur_row = row_ptr;
+        row_ptr = unsafe { row_ptr.add(row_stride) };
+        let u_row = setup.u_row;
+        let v_row = setup.v_row;
+        setup.u_row = u_row.wrapping_add(setup.du_dy);
+        setup.v_row = v_row.wrapping_add(setup.dv_dy);
+        if first >= end {
+            continue;
+        }
+        let len = (end - first) as usize;
+        let span_ptr = unsafe { cur_row.add(first as usize) };
+        let u_fp = u_row.wrapping_add(setup.du_dx.wrapping_mul(first));
+        let v_fp = v_row.wrapping_add(setup.dv_dx.wrapping_mul(first));
+        let span_m1 = (len as i32) - 1;
+        let u_end = u_fp.wrapping_add(setup.du_dx.wrapping_mul(span_m1));
+        let v_end = v_fp.wrapping_add(setup.dv_dx.wrapping_mul(span_m1));
+        if pow2_ok
+            && (u_fp as u32) < (u_limit as u32)
+            && (u_end as u32) < (u_limit as u32)
+            && (v_fp as u32) < (v_limit as u32)
+            && (v_end as u32) < (v_limit as u32)
+        {
+            let ty0 = (v_fp as u32) >> 16;
+            if ty0 == ((v_end as u32) >> 16) {
+                unsafe {
+                    raster_span_t8_rgb565_row_inbounds(
+                        span_ptr,
+                        len,
+                        tex_ptr.add((ty0 << w_shift) as usize),
+                        lut,
+                        u_fp,
+                        setup.du_dx,
+                    );
+                }
+            } else {
+                unsafe {
+                    raster_span_t8_rgb565_inbounds(span_ptr, len, &step, u_fp, v_fp);
+                }
+            }
+        } else {
+            let dst = unsafe { core::slice::from_raw_parts_mut(span_ptr, len) };
+            raster_span_t8_rgb565_clamped(
+                dst,
+                pixels,
+                lut,
+                width,
+                tw_max,
+                th_max,
+                u_fp,
+                v_fp,
+                setup.du_dx,
+                setup.dv_dx,
+            );
         }
     }
     true

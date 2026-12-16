@@ -94,6 +94,8 @@ bool pocket_oxide_guest_stats(const pocket_oxide_guest *guest,
 bool pocket_oxide_guest_pui_stats(const pocket_oxide_guest *guest,
                                   pocket_oxide_pui_stats *out);
 bool pocket_oxide_engine_fingerprint(uint8_t out_32[32]);
+int32_t pocket_oxide_guest_eval_oxbc(pocket_oxide_guest *guest,
+                                     const uint8_t *bytes, size_t len);
 const char *pocket_oxide_guest_error(pocket_oxide_guest *guest);
 void pocket_oxide_guest_destroy(pocket_oxide_guest *guest);
 

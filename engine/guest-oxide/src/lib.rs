@@ -1983,6 +1983,40 @@ impl OxideGuest {
     pub fn set_m5_bridge(&self, bridge: Box<dyn M5DeviceBridge>) {
         self.inner.borrow_mut().set_m5_bridge(bridge);
     }
+
+    /// Evaluate an additional precompiled OXBC image inside the live runtime
+    /// (for hot-loaded plugins / motion modules). Verifies the engine ABI
+    /// fingerprint and runs microtasks without modifying boot stats or PUI mount.
+    pub fn eval_oxbc_module(&self, bytes: &[u8]) -> Result<(), RuntimeError> {
+        let mut inner = self.inner.borrow_mut();
+        verify_oxbc_fingerprint(&mut inner, bytes)?;
+        let run_res = {
+            let rt = inner.runtime.as_mut().ok_or(RuntimeError::Guest)?;
+            match rt.run_image(bytes) {
+                Ok(outcome) => outcome,
+                Err(LoadError::Heap(e)) => return Err(inner.record_heap(e)),
+                Err(LoadError::Rejected(e)) => {
+                    let msg = format!("OXBC module decode error: {e}");
+                    if let Some(f) = inner.config.log_fn {
+                        f(4, msg.as_bytes());
+                    }
+                    inner.last_error = Some(msg);
+                    return Err(RuntimeError::Guest);
+                }
+            }
+        };
+        if let Err(thrown) = run_res {
+            return Err(inner.record_throw(thrown));
+        }
+        let jobs_res = {
+            let rt = inner.runtime.as_mut().ok_or(RuntimeError::Guest)?;
+            rt.run_jobs()
+        };
+        if let Err(thrown) = jobs_res {
+            return Err(inner.record_throw(thrown));
+        }
+        Ok(())
+    }
 }
 
 /// Helper to install `globalThis.m5` namespace on an `OxideGuest`.

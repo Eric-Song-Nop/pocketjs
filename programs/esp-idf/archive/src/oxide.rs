@@ -607,6 +607,25 @@ pub unsafe extern "C" fn pocket_oxide_engine_fingerprint(out_32: *mut u8) -> boo
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn pocket_oxide_guest_eval_oxbc(
+    guest: *mut PocketOxideGuest,
+    bytes: *const u8,
+    len: usize,
+) -> i32 {
+    let Some(g) = (unsafe { guest.as_ref() }) else {
+        return POCKET_STATUS_INVALID;
+    };
+    if bytes.is_null() || len == 0 {
+        return POCKET_STATUS_INVALID;
+    }
+    let slice = unsafe { slice::from_raw_parts(bytes, len) };
+    match g.guest.eval_oxbc_module(slice) {
+        Ok(()) => POCKET_STATUS_OK,
+        Err(_) => POCKET_STATUS_FAILED,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn pocket_oxide_guest_destroy(guest: *mut PocketOxideGuest) {
     if !guest.is_null() {
         unsafe {

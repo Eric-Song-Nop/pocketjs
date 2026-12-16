@@ -60,6 +60,9 @@ pub struct MeshVertex {
 pub struct NodeMesh {
     pub tex: i32,
     pub flags: u32,
+    /// Non-zero revision tag from the last `set_mesh_cage` call; reset to `0`
+    /// by `set_mesh` so static UV/index/cell validation runs only on spec change.
+    pub cage_spec_id: u32,
     pub vertices: Vec<MeshVertex>,
     pub indices: Vec<u16>,
 }

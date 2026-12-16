@@ -106,5 +106,6 @@
 #define POCKET_OP_setHover 62U
 #define POCKET_OP_layoutOf 63U
 #define POCKET_OP_setMesh 64U
+#define POCKET_OP_setMeshCage 65U
 
 #endif

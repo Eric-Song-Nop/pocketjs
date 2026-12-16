@@ -309,6 +309,22 @@ export const OP = {
   //                        indices (indexCount * 2 B): u16 triangle indices
   //                                      (indexCount % 3 == 0, each < vertexCount).
   //                      texHandle < 0 or empty data clears the mesh.
+  setMeshCage: 65, //     (id, texHandle, spec: bytes, params: bytes) — generic
+  //                      2D bilinear lattice cage + K-basis linear displacement
+  //                      skinning (K <= 5) into a node's indexed triangle mesh.
+  //                      spec layout (LE, static per mesh):
+  //                        header (16 B): u16 vertexCount, u16 indexCount,
+  //                                       u8 gridCols (2..=16), u8 gridRows (2..=16),
+  //                                       u8 basisCount (0..=5), u8 cageFlags (bit0=clampY),
+  //                                       u32 meshFlags, u32 specId
+  //                        verts (vertexCount * (28 + 4*basisCount) B):
+  //                                       [f32 u, f32 v, u16 cellIdx, u16 pad,
+  //                                        f32 w00, f32 w10, f32 w01, f32 w11,
+  //                                        f32 beta[basisCount]]
+  //                        indices (indexCount * 2 B): u16 triangle indices.
+  //                      params layout (LE f32, dynamic per frame):
+  //                        gridXY[gridCols*gridRows*2], offXY[2],
+  //                        basisXY[basisCount*2], clampMaxY[1].
 } as const;
 
 // ---------------------------------------------------------------------------

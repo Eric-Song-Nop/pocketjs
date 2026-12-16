@@ -118,6 +118,13 @@ export interface HostOps {
   layoutOf?(id: number): ArrayBuffer | Uint8Array;
   /** Bind or update a 2D textured triangle mesh on a view/image node (spec op 64). */
   setMesh?(id: number, texHandle: number, data: Uint8Array | ArrayBuffer): void;
+  /** Deform & bind a 2D textured triangle mesh via bilinear cage + linear bases (spec op 65). */
+  setMeshCage?(
+    id: number,
+    texHandle: number,
+    spec: Uint8Array | ArrayBuffer,
+    params: Uint8Array | ArrayBuffer,
+  ): void;
   /** Auxiliary-surface twins (spec ops 45–46). Present with
    * display.auxiliary; coordinates belong to its logical viewport. */
   hitTestAuxiliary?(x: number, y: number): number;

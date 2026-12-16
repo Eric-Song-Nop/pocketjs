@@ -6400,3 +6400,92 @@ fn set_mesh_emits_tex_tri_clips_updates_and_validates() {
     assert_eq!(counts_cleared[spec::draw_op::TEX_TRI as usize], 0);
     assert_eq!(rgb_at(&fb_cleared, 50, 30), [0, 0, 0]);
 }
+
+#[test]
+fn set_mesh_cage_evaluates_bilinear_and_bases_with_clamp() {
+    let mut ui = Ui::new();
+    let tex = ui.upload_texture(&[255u8; 4 * 4 * 4], 4, 4, spec::psm::PSM_8888);
+    assert!(tex >= 0);
+    let node = ui.create_node(spec::NodeType::View as u8);
+    ui.set_prop(node, spec::prop::WIDTH, 100.0);
+    ui.set_prop(node, spec::prop::HEIGHT, 100.0);
+    ui.insert_before(spec::ROOT_ID, node, 0);
+
+    // 3x3 grid, 2 linear bases, clampY enabled (flag bit 0).
+    let mut spec_buf = Vec::new();
+    spec_buf.extend_from_slice(&4u16.to_le_bytes()); // vcount
+    spec_buf.extend_from_slice(&6u16.to_le_bytes()); // icount
+    spec_buf.push(3); // grid_cols
+    spec_buf.push(3); // grid_rows
+    spec_buf.push(2); // basis_count
+    spec_buf.push(1); // cage_flags = clampY
+    spec_buf.extend_from_slice(&0u32.to_le_bytes()); // mesh_flags
+    spec_buf.extend_from_slice(&42u32.to_le_bytes()); // spec_id
+
+    let verts: [(f32, f32, u16, [f32; 4], [f32; 2]); 4] = [
+        (0.0, 0.0, 0, [1.0, 0.0, 0.0, 0.0], [0.0, 0.0]),
+        (1.0, 0.0, 1, [0.0, 1.0, 0.0, 0.0], [0.5, 0.25]),
+        (1.0, 1.0, 4, [0.0, 0.0, 0.0, 1.0], [1.0, 1.0]),
+        (0.0, 1.0, 3, [0.0, 0.0, 1.0, 0.0], [0.5, 0.5]),
+    ];
+    for &(u, v, cell, w, b) in &verts {
+        spec_buf.extend_from_slice(&u.to_le_bytes());
+        spec_buf.extend_from_slice(&v.to_le_bytes());
+        spec_buf.extend_from_slice(&cell.to_le_bytes());
+        spec_buf.extend_from_slice(&0u16.to_le_bytes());
+        for wf in w {
+            spec_buf.extend_from_slice(&wf.to_le_bytes());
+        }
+        for bf in b {
+            spec_buf.extend_from_slice(&bf.to_le_bytes());
+        }
+    }
+    for idx in [0u16, 1, 2, 0, 2, 3] {
+        spec_buf.extend_from_slice(&idx.to_le_bytes());
+    }
+
+    let mut params = Vec::new();
+    // 3x3 grid: x in {10, 35, 60}, y in {10, 30, 50}
+    for gy in [10.0f32, 30.0, 50.0] {
+        for gx in [10.0f32, 35.0, 60.0] {
+            params.extend_from_slice(&gx.to_le_bytes());
+            params.extend_from_slice(&gy.to_le_bytes());
+        }
+    }
+    // offset = (2, 3)
+    params.extend_from_slice(&2.0f32.to_le_bytes());
+    params.extend_from_slice(&3.0f32.to_le_bytes());
+    // basis 0 = (4, 10), basis 1 = (-2, 20)
+    params.extend_from_slice(&4.0f32.to_le_bytes());
+    params.extend_from_slice(&10.0f32.to_le_bytes());
+    params.extend_from_slice(&(-2.0f32).to_le_bytes());
+    params.extend_from_slice(&20.0f32.to_le_bytes());
+    // clamp_max_y = 65.0
+    params.extend_from_slice(&65.0f32.to_le_bytes());
+
+    ui.set_mesh_cage(node, tex, &spec_buf, &params);
+    let slot = ui.tree.resolve(node).unwrap() as usize;
+    let mesh = ui.tree.slots[slot].mesh.as_ref().unwrap();
+    assert_eq!(mesh.cage_spec_id, 42);
+    // v0: (10+2, 10+3) = (12, 13)
+    assert!((mesh.vertices[0].x - 12.0).abs() < 1e-4);
+    assert!((mesh.vertices[0].y - 13.0).abs() < 1e-4);
+    // v2: (60+2+4-2, min(50+3+10+20, 65)) = (64, 65)
+    assert!((mesh.vertices[2].x - 64.0).abs() < 1e-4);
+    assert!((mesh.vertices[2].y - 65.0).abs() < 1e-4);
+
+    // Second call with same spec_id reuses static UVs/indices and updates positions in-place.
+    let mut params2 = params.clone();
+    // change off_x from 2.0 to 5.0
+    params2[18 * 4..18 * 4 + 4].copy_from_slice(&5.0f32.to_le_bytes());
+    ui.set_mesh_cage(node, tex, &spec_buf, &params2);
+    let mesh2 = ui.tree.slots[slot].mesh.as_ref().unwrap();
+    assert!((mesh2.vertices[0].x - 15.0).abs() < 1e-4);
+    assert_eq!(mesh2.vertices[2].u, 1.0);
+    assert_eq!(mesh2.vertices[2].v, 1.0);
+
+    let (words, fb) = render_frame(&mut ui);
+    let counts = validate_drawlist(&words);
+    assert_eq!(counts[spec::draw_op::TEX_TRI as usize], 2);
+    assert_eq!(rgb_at(&fb, 35, 35), [255, 255, 255]);
+}
